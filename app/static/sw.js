@@ -1,11 +1,11 @@
 const BASE = new URL(self.registration.scope).pathname.replace(/\/$/, '');
 const SHARED = BASE.endsWith('-pc') ? BASE.slice(0, -3) : BASE;
-const CACHE = `easydrop-v3:${BASE}`;
+const CACHE = `easydrop-v4:${BASE}`;
 const ASSETS = [
   `${BASE}/`,
   `${SHARED}/static/style.css`,
-  `${SHARED}/static/targets.css`,
-  `${SHARED}/static/app.js`,
+  `${SHARED}/static/targets.css?v=4`,
+  `${SHARED}/static/app.js?v=4`,
   `${SHARED}/static/install.js`,
   `${SHARED}/static/icon-192.png`,
   `${SHARED}/static/icon-512.png`
@@ -17,7 +17,7 @@ self.addEventListener('install', event => event.waitUntil((async () => {
 })()));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   for (const name of await caches.keys()) {
-    if (name === 'ipad-drop-v1' || name === 'easydrop-v2') await caches.delete(name);
+    if (name === `easydrop-v3:${BASE}` || name === 'ipad-drop-v1' || name === 'easydrop-v2') await caches.delete(name);
   }
   await self.clients.claim();
 })()));

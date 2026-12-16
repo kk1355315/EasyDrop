@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EasyDrop · 设备设置</title><link rel="stylesheet" href="../static/style.css">
+<style>h2{font-size:20px;margin:26px 0 8px}p{line-height:1.6;color:#53617a}a{color:#2457e6}section{display:flex;align-items:center;gap:14px;margin:12px 0}button{width:auto;margin:0;padding:10px 14px;font-size:15px}small{color:#63718a}#tip{color:#137953}</style>
+<main class="card"><h1>EasyDrop</h1>
+<h2>安卓自动接收</h2>
+<p>安装后打开一次，填写服务地址 <code id="base"></code> 和访问密码，允许通知。在系统设置里允许 EasyDrop 自启动和后台运行。收到的文字直接复制到剪贴板，其他文件保存到「下载 / EasyDrop」。</p>
+<a href="EasyDrop.apk">下载安卓安装包</a>
+<h2>iPad 分享菜单</h2>
+<p><a href="../static/EasyDrop-iPad.zip" download="EasyDrop-iPad.zip">一次下载三个快捷指令（ZIP）</a></p>
+<p>如果单独下载时出现乱码，请下载上面的压缩包。在「文件 → 下载项」中轻点 ZIP 解压。每次先复制下方对应配置，再点开解压后的同名 .shortcut 文件，按提示粘贴。</p>
+<p>用 Safari 打开本页。每行先复制配置，再下载并打开快捷指令。添加时把配置粘贴进去。</p>
+<section><button data-id="phone">复制手机配置</button><a download="发到手机.shortcut" href="phone.shortcut">下载「发到手机」</a></section>
+<section><button data-id="pc">复制电脑配置</button><a download="发到电脑.shortcut" href="pc.shortcut">下载「发到电脑」</a></section>
+<div role="status" id="tip"></div>
+<p>选中文字、照片或文件，点分享，选择「发到手机」或「发到电脑」。首次发送时允许访问网络。若动作未显示，在分享菜单底部点「编辑操作」。</p>
+<h2>iPad 文字自动复制</h2>
+<section><button data-id="clipboard">复制接收配置</button><a download="接收文字.shortcut" href="clipboard.shortcut">下载「接收文字」</a></section>
+<p>添加后先运行一次，允许访问网络。在「快捷指令 → 自动化」中打开 DROP_READY 邮件自动化，在「接收文件新」前面加一步「运行快捷指令 → 接收文字」。</p>
+<small>配置仅供个人使用，请勿转发。文字会替换剪贴板内容，其他文件只保存。</small>
+<p><a href="../">返回 EasyDrop</a></p></main>
+<script>
+document.querySelector('#base').textContent=new URL('..',location.href).href.replace(/\/$/,'');
+for(const b of document.querySelectorAll('button')) {
+  let data;
+  fetch('config/'+b.dataset.id,{cache:'no-store'}).then(r=>r.ok?r.json():null).then(v=>data=v).catch(()=>{});
+  b.onclick=async()=>{
+    if(!data){document.querySelector('#tip').textContent='配置尚未加载，请稍后重试或刷新登录。';return}
+    try{await navigator.clipboard.writeText(JSON.stringify(data));b.textContent='已复制配置';document.querySelector('#tip').textContent='配置已复制，请打开对应的快捷指令。'}
+    catch{prompt('请手动复制整段配置',JSON.stringify(data))}
+  };
+}
+</script></html>

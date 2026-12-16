@@ -8,13 +8,18 @@ import queue
 import threading
 
 
-def receipt_text(paths: list[Path], clipboard_copied: bool = False) -> tuple[str, str]:
+def receipt_text(paths: list[Path], clipboard_copied: bool = False, images_copied: bool = False,
+                 folder: str = "EasyDrop") -> tuple[str, str]:
+    if not paths and clipboard_copied:
+        return "EasyDrop · 文字已复制", "按 Ctrl+V 粘贴"
     title = f"EasyDrop · 收到 {len(paths)} 个文件"
     names = "、".join(path.name for path in paths[:3])
     if len(paths) > 3:
         names += "等"
-    copied = "\n已复制，可直接 Ctrl+V 粘贴" if clipboard_copied else ""
-    return title, f"{names[:160]}\n已保存到桌面“来自vivo”{copied}\n点击打开文件夹"
+    copied = "\n另有文字已复制，可直接 Ctrl+V 粘贴" if clipboard_copied else ""
+    if images_copied:
+        copied = "\n图片已复制，可直接 Ctrl+V 粘贴"
+    return title, f"{names[:160]}\n已保存到“{folder}”{copied}\n点击打开文件夹"
 
 
 class DesktopNotifier:
@@ -25,10 +30,10 @@ class DesktopNotifier:
         self.hwnd = None
         self.thread = None
 
-    def __call__(self, paths: list[Path], *, clipboard_copied: bool = False) -> None:
-        if not paths or os.name != "nt":
+    def __call__(self, paths: list[Path], *, clipboard_copied: bool = False, images_copied: bool = False) -> None:
+        if (not paths and not clipboard_copied) or os.name != "nt":
             return
-        self.messages.put(receipt_text(paths, clipboard_copied))
+        self.messages.put(receipt_text(paths, clipboard_copied, images_copied, self.destination.name))
         if not self.thread or not self.thread.is_alive():
             self.ready.clear()
             self.thread = threading.Thread(target=self._run, name="EasyDrop-Notifications", daemon=True)
@@ -89,7 +94,7 @@ class DesktopNotifier:
         data.size = c.sizeof(data)
         data.id = 1
         data.message = 0x8002
-        data.tip = "EasyDrop · 点击打开来自vivo"
+        data.tip = ("EasyDrop · 点击打开" + self.destination.name)[:127]
         data.icon = user.LoadIconW(None, c.cast(c.c_void_p(32516), w.LPCWSTR))
         taskbar_created = user.RegisterWindowMessageW("TaskbarCreated")
 

@@ -162,12 +162,12 @@ class TestOpener:
 
 
 def receiver_config(tmp_path):
-    return {"server_url": "https://example.test/drop", "token": "pc-token", "destination": str(tmp_path / "来自vivo")}
+    return {"server_url": "https://example.test/drop", "token": "pc-token", "destination": str(tmp_path / "EasyDrop 收件")}
 
 
 def test_receiver_full_flow_and_same_name_without_overwriting(pc_client, tmp_path):
     client, _ = pc_client
-    destination = tmp_path / "来自vivo"
+    destination = tmp_path / "EasyDrop 收件"
     destination.mkdir()
     (destination / "照片.txt").write_bytes(b"existing")
     for content in [b"one", b"two"]:
@@ -183,14 +183,14 @@ def test_receiver_full_flow_and_same_name_without_overwriting(pc_client, tmp_pat
 
 def test_ack_failure_and_restart_do_not_duplicate_download(pc_client, tmp_path):
     client, _ = pc_client
-    client.post("/drop/pc/share", files={"files": ("vivo.txt", b"retry me")})
+    client.post("/drop/pc/share", files={"files": ("phone.txt", b"retry me")})
     receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client, fail_ack=True))
     assert not receiver.run_once()
     receiver.journal.close()
     assert len(client.get("/drop/api/pc/pending", headers=PC).json()) == 1
     receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client))
     assert receiver.run_once()
-    assert [file.name for file in (tmp_path / "来自vivo").iterdir()] == ["vivo.txt"]
+    assert [file.name for file in (tmp_path / "EasyDrop 收件").iterdir()] == ["phone.txt"]
     assert client.get("/drop/api/pc/pending", headers=PC).json() == []
     receiver.journal.close()
 
@@ -200,7 +200,7 @@ def test_corrupt_download_keeps_server_copy(pc_client, tmp_path):
     client.post("/drop/pc/share", files={"files": ("photo.jpg", b"original")})
     receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client, corrupt=True))
     assert not receiver.run_once()
-    assert list((tmp_path / "来自vivo").iterdir()) == []
+    assert list((tmp_path / "EasyDrop 收件").iterdir()) == []
     assert len(client.get("/drop/api/pc/pending", headers=PC).json()) == 1
     receiver.journal.close()
 
@@ -226,7 +226,7 @@ def test_notification_failure_does_not_break_receiving(pc_client, tmp_path):
         raise OSError("notifications disabled")
     receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client), notifier=broken_notification)
     assert receiver.run_once()
-    assert (tmp_path / "来自vivo" / "safe.txt").read_bytes() == b"saved"
+    assert (tmp_path / "EasyDrop 收件" / "safe.txt").read_bytes() == b"saved"
     assert client.get("/drop/api/pc/pending", headers=PC).json() == []
     receiver.journal.close()
 
@@ -241,31 +241,32 @@ def test_pages_have_no_cross_install_links(pc_client):
 
 
 def test_receipt_text_includes_file_count_and_names(tmp_path):
-    title, text = receipt_text([tmp_path / "照片.jpg", tmp_path / "notes.txt"])
+    title, text = receipt_text([tmp_path / "照片.jpg", tmp_path / "notes.txt"], folder="手机传来的")
     assert "2 个文件" in title
     assert "照片.jpg" in text and "notes.txt" in text
-    assert "来自vivo" in text
+    assert "手机传来的" in text
 
 
-def test_received_files_are_copied_together_before_notification_and_not_on_retry(pc_client, tmp_path):
+def test_received_documents_are_only_saved_and_never_copied(pc_client, tmp_path):
     client, _ = pc_client
-    for name in ("photo.jpg", "notes.txt"):
+    for name in ("report.pdf", "notes.txt"):
         client.post("/drop-pc/share", files={"files": (name, b"received")})
     events = []
     receiver = Receiver(
         receiver_config(tmp_path), tmp_path / "state", TestOpener(client, fail_ack=True),
         clipboard=lambda files: events.append(("copy", list(files))),
+        image_clipboard=lambda files: events.append(("images", list(files))),
         notifier=lambda files: events.append(("notify", list(files))),
     )
     assert not receiver.run_once()
-    assert receiver.clipboard_copied
-    assert [event[0] for event in events] == ["copy", "notify"]
+    assert not receiver.clipboard_copied
+    assert [event[0] for event in events] == ["notify"]
     assert len(events[0][1]) == 2
     assert all(path.is_file() for path in events[0][1])
     assert receiver.run_once()
-    assert len(events) == 2  # Do not overwrite anything the user copied during retries.
+    assert len(events) == 1
     assert receiver.run_once()
-    assert len(events) == 2
+    assert len(events) == 1
     receiver.journal.close()
 
 
@@ -310,6 +311,173 @@ def test_receipt_only_reports_clipboard_copy_when_it_succeeded(tmp_path):
     assert "Ctrl+V" not in receipt_text(paths, clipboard_copied=False)[1]
 
 
-@pytest.mark.parametrize("value,expected", [("../../vivo.txt", "vivo.txt"), ("C:\\folder\\照片.jpg", "照片.jpg"), ("CON.txt", "_CON.txt"), ("..", "file"), ("a?.txt. ", "a_.txt")])
+@pytest.mark.parametrize("value,expected", [("../../phone.txt", "phone.txt"), ("C:\\folder\\照片.jpg", "照片.jpg"), ("CON.txt", "_CON.txt"), ("..", "file"), ("a?.txt. ", "a_.txt")])
 def test_windows_filename_safety(value, expected):
     assert safe_filename(value) == expected
+
+
+@pytest.mark.parametrize("prefix", ["/drop", "/drop-pc"])
+def test_phone_inbox(pc_client, prefix):
+    client, notifications = pc_client
+    upload = client.post(prefix + "/upload", data={"target": "phone"},
+                         files={"files": ("图片.jpg", b"photo", "image/jpeg")}).json()
+    assert upload["target"] == "phone"
+    assert not notifications
+    inbox = prefix + "/inbox"
+    item, = client.get(inbox).json()
+    assert item["name"] == "图片.jpg"
+    url = inbox + "/" + item["id"]
+    for api, token in [("/drop/api", IPAD), ("/drop/api/pc", PC)]:
+        assert client.get(api + "/pending", headers=token).json() == []
+        assert client.get(api + "/file/" + item["id"], headers=token).status_code == 404
+        assert client.post(api + "/ack/" + item["id"], headers=token).status_code == 404
+    assert client.get(url).content == b"photo"
+    assert client.get(url).content == b"photo"
+    other = client.post(prefix + "/upload", files={"files": ("a", b"a")}).json()["files"][0]
+    assert client.get(inbox + "/" + other["id"]).status_code == 404
+    assert client.post(inbox + "/" + other["id"] + "/ack").status_code == 404
+    client.cookies.clear()
+    assert client.get(inbox, headers=PC).status_code == 401
+    assert client.get(url).status_code == 401
+    assert client.post(url + "/ack").status_code == 401
+    client.post("/drop/login", data={"password": "test-password"})
+    assert client.post(url + "/ack").status_code == 200
+    assert client.get(url).status_code == 404
+    assert client.get(inbox).json() == []
+
+
+@pytest.mark.parametrize("source,target", [("pc", "ipad"), ("pc", "phone"), ("ipad", "pc"), ("ipad", "phone")])
+def test_native_share(pc_client, source, target):
+    client, notifications = pc_client
+    client.cookies.clear()
+    path = f"/drop/send/{source}/{target}"
+    headers = {"X-EasyDrop-Key": main.sender_key(source)}
+    assert client.post(path, headers=PC).status_code == 401
+    assert client.post(path, headers={"X-EasyDrop-Key": main.sender_key("ipad" if source == "pc" else "pc")}).status_code == 401
+    assert client.post(f"/drop/send/{source}/{source}", headers=headers).status_code == 400
+    assert client.get("/drop/inbox", headers=headers).status_code == 401
+    assert client.post(path, headers=headers).status_code == 400
+    result = client.post(path, headers=headers, files=[("files", ("一.txt", b"one")), ("files", ("b", b"two"))])
+    assert result.status_code == 200
+    assert result.json()["target"] == target
+    assert len(result.json()["files"]) == 2
+    assert client.post(path, headers=headers, data={"text": "测试"}).status_code == 200
+    assert len(notifications) == (2 if target == "ipad" else 0)
+
+
+def test_phone_receiver_and_setup(pc_client):
+    client, _ = pc_client
+    assert client.get("/drop/setup/").status_code == 200
+    cfg = client.get("/drop/setup/config/phone").json()
+    assert cfg["url"].endswith("/send/ipad/phone")
+    token = client.post("/drop/api/phone/enroll").json()["token"]
+    client.cookies.clear()
+    assert client.post("/drop/api/phone/enroll").status_code == 401
+    assert client.get("/drop/setup/config/phone").status_code == 401
+    assert client.get("/drop/api/phone/pending", headers=PC).status_code == 401
+    auth = {"Authorization": "Bearer " + token}
+    assert client.get("/drop/api/pc/pending", headers=auth).status_code == 401
+    assert client.get("/drop/api/pending", headers=auth).status_code == 401
+    result = client.post(cfg["url"], headers={"X-EasyDrop-Key": cfg["key"]},
+                         files={"files": ("中文.png", b"image", "application/octet-stream")})
+    assert result.status_code == 200
+    item, = client.get("/drop/api/phone/pending?wait=true", headers=auth).json()
+    assert item["mime"] == "image/png"
+    assert client.get(item["download_url"], headers=auth).content == b"image"
+    assert client.post(item["ack_url"], headers=auth).status_code == 200
+    assert client.get("/drop/api/phone/pending", headers=auth).json() == []
+    assert client.post("/drop/login", data={"password": "test-password", "setup": "true"}).url.path == "/drop/setup/"
+
+
+def test_text_clipboard_no_file_or_duplicate_on_ack_retry(pc_client, tmp_path):
+    client, _ = pc_client
+    value = "  第一行\n第二行 😊  "
+    client.post("/drop-pc/share", data={"text": value}).raise_for_status()
+    copied = []
+    receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client, fail_ack=True),
+                        clipboard=copied.append)
+    assert not receiver.run_once()
+    assert receiver.run_once()
+    assert copied == [value]
+    assert not list(receiver.destination.iterdir())
+    receiver.journal.close()
+
+
+def test_failed_copy_leaves_text_for_retry(pc_client, tmp_path):
+    client, _ = pc_client
+    client.post("/drop-pc/share", data={"text": "test"}).raise_for_status()
+    receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client),
+                        clipboard=lambda _: (_ for _ in ()).throw(OSError("busy")))
+    assert not receiver.run_once()
+    assert client.get("/drop/api/pc/pending", headers=PC).json()[0]["kind"] == "text"
+    receiver.journal.close()
+
+
+@pytest.mark.parametrize("target", ["phone", "ipad"])
+def test_text_and_same_name_file_are_distinct(pc_client, target):
+    client, _ = pc_client
+    path = "/drop/send/pc/" + target
+    headers = {"X-EasyDrop-Key": main.sender_key("pc")}
+    client.post(path, headers=headers, data={"text": "hello"}).raise_for_status()
+    client.post(path, headers=headers, files={"files": ("分享内容.txt", b"file")}).raise_for_status()
+    auth = IPAD if target == "ipad" else {"Authorization": "Bearer " + main.phone_key()}
+    pending = "/drop/api/pending" if target == "ipad" else "/drop/api/phone/pending"
+    items = client.get(pending, headers=auth).json()
+    assert [item["kind"] for item in items] == ["text", "file"]
+    if target == "ipad":
+        assert client.get("/drop/ipad-text", headers=headers).status_code == 401
+        config = client.get("/drop/setup/config/clipboard").json()
+        text_auth = {"X-EasyDrop-Key": config["key"]}
+        obj, = client.get(config["url"], headers=text_auth).json()["items"]
+        assert obj["text"] == "hello"
+        assert client.post(config["url"] + "/" + items[1]["id"], headers=text_auth).status_code == 404
+        client.post(obj["ack"], headers=text_auth).raise_for_status()
+        assert client.get(pending, headers=auth).json() == items[1:]
+
+
+def test_pc_image_copy_and_ack_retry(pc_client, tmp_path):
+    client, _ = pc_client
+    client.post("/drop/send/ipad/pc", files={"files": ("image.JPG", b"picture")},
+                headers={"X-EasyDrop-Key":main.sender_key("ipad")}).raise_for_status()
+    copies = []
+    receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client, fail_ack=True),
+                        image_clipboard=copies.append)
+    assert not receiver.run_once()
+    assert receiver.images_copied and copies[0][0].read_bytes() == b"picture"
+    assert receiver.run_once() and len(copies) == 1
+    assert "图片已复制" in receipt_text(copies[0], images_copied=True)[1]
+    receiver.journal.close()
+
+
+def test_pc_multiple_pictures_text_priority(pc_client, tmp_path):
+    client, _ = pc_client
+    copies = []
+    receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client),
+                        clipboard=copies.append, image_clipboard=copies.append)
+    for name in ("a.jpg", "b.png", "c.pdf"):
+        client.post("/drop-pc/share", files={"files": (name, b"abc")})
+    assert receiver.run_once()
+    assert {p.name for p in copies[0]} == {"a.jpg", "b.png"}
+    client.post("/drop-pc/share", data={"text": "hi"})
+    client.post("/drop-pc/share", files={"files": ("d.jpg", b"abc")})
+    assert receiver.run_once()
+    assert len(copies) == 2 and copies[-1] == "hi"
+    assert receiver.newly_saved[0].name == "d.jpg"
+    receiver.journal.close()
+
+
+def test_locked_desktop_retries_saved_image_without_redownload(pc_client, tmp_path):
+    client, _ = pc_client
+    client.post("/drop-pc/share", files={"files": ("locked.jpg", b"jpg")})
+    def locked(paths):
+        raise PermissionError()
+    receiver = Receiver(receiver_config(tmp_path), tmp_path / "state", TestOpener(client), image_clipboard=locked)
+    assert receiver.run_once()
+    assert len(receiver.pending_images) == 1 and not receiver.images_copied
+    assert client.get("/drop/api/pc/pending", headers=PC).json() == []
+    copies = []
+    receiver.image_clipboard = copies.append
+    assert receiver.run_once() and receiver.images_copied
+    assert receiver.run_once() and not receiver.images_copied
+    assert len(copies) == 1 and copies[0][0].read_bytes() == b"jpg"
+    receiver.journal.close()

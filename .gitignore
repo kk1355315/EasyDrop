@@ -13,3 +13,8 @@ pc-release.tgz
 tests/*cookie*
 tests/downloaded*
 .local/
+desktop/build/
+app/packages/*.apk
+*.p12
+sender.conf
+receiver.json

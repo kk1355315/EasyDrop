@@ -1,4 +1,4 @@
-"""Windows receiver. Uses only Python's standard library; never embeds credentials."""
+"""Windows receiver. Pillow adds bitmap pasting alongside original file paths."""
 from __future__ import annotations
 
 import argparse
@@ -42,7 +42,7 @@ def file_matches(path: Path, size: int, sha256: str) -> bool:
 
 
 class Receiver:
-    def __init__(self, config: dict, state_dir: Path, opener=None, notifier=None, clipboard=None):
+    def __init__(self, config: dict, state_dir: Path, opener=None, notifier=None, clipboard=None, image_clipboard=None):
         url = str(config["server_url"]).rstrip("/")
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
@@ -59,6 +59,9 @@ class Receiver:
         self.opener = opener or urllib.request.build_opener(NoRedirect())
         self.notifier = notifier
         self.clipboard = clipboard
+        self.image_clipboard = image_clipboard
+        self.pending_images: list[Path] = []
+        self.images_copied = False
         self.clipboard_copied = False
         self.newly_saved: list[Path] = []
 
@@ -68,7 +71,9 @@ class Receiver:
             headers={"Authorization": "Bearer " + self.token, "User-Agent": "EasyDrop-PC/1"},
             data=b"" if method == "POST" else None,
         )
-        return self.opener.open(request, timeout=60)
+        # Queue checks and receipts should not block reception for a full minute.
+        timeout = 60 if path.startswith("/file/") else 15
+        return self.opener.open(request, timeout=timeout)
 
     def acknowledge(self, item_id: str) -> None:
         try:
@@ -77,6 +82,24 @@ class Receiver:
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
+
+    def receive_text(self, item: dict) -> None:
+        item_id = str(item["id"])
+        row = self.journal.execute("SELECT path FROM received WHERE id = ?", (item_id,)).fetchone()
+        if not row or row[0] != ":clipboard:":
+            size = int(item["size"])
+            if size <= 0 or size > 32 * 1024**2 or not self.clipboard:
+                raise ValueError("无法将文字写入剪贴板")
+            with self.request("/file/" + urllib.parse.quote(item_id, safe="")) as source:
+                data = source.read(size + 1)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != item["sha256"]:
+                raise ValueError("文字校验失败")
+            self.clipboard(data.decode("utf-8"))
+            self.clipboard_copied = True
+            with self.journal:
+                self.journal.execute("INSERT OR REPLACE INTO received VALUES (?, ?)", (item_id, ":clipboard:"))
+            logging.info("文字已复制到剪贴板")
+        self.acknowledge(item_id)
 
     def receive(self, item: dict) -> Path:
         item_id = str(item["id"])
@@ -98,6 +121,8 @@ class Receiver:
             candidate = self.destination / f"{Path(name).stem} ({serial}){Path(name).suffix}"
 
         temporary = None
+        started = time.monotonic()
+        logging.info("开始下载：%s，%s 字节", name, size)
         try:
             with tempfile.NamedTemporaryFile(prefix=".easydrop-", suffix=".part", dir=self.destination, delete=False) as output:
                 temporary = Path(output.name)
@@ -114,6 +139,9 @@ class Receiver:
                     raise ValueError("文件校验失败，保留服务器副本等待重试")
                 output.flush()
                 os.fsync(output.fileno())
+            download_seconds = time.monotonic() - started
+            logging.info("下载完成：%s，耗时 %.2f 秒，平均 %.0f KB/s", name,
+                         download_seconds, received / max(download_seconds, 0.001) / 1024)
             while True:
                 # Persist the name BEFORE publishing, including across process crashes.
                 with self.journal:
@@ -125,35 +153,70 @@ class Receiver:
                     serial += 1
                     candidate = self.destination / f"{Path(name).stem} ({serial}){Path(name).suffix}"
             self.newly_saved.append(candidate)
+            ack_started = time.monotonic()
             self.acknowledge(item_id)
-            logging.info("已保存：%s", candidate.name)
+            logging.info("已保存：%s，服务器确认耗时 %.2f 秒", candidate.name,
+                         time.monotonic() - ack_started)
             return candidate
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
+    def retry_images(self) -> list[Path]:
+        if not self.pending_images or not self.image_clipboard:
+            return []
+        paths = [p for p in self.pending_images if p.is_file()]
+        self.pending_images = []
+        if not paths:
+            return []
+        try:
+            self.image_clipboard(paths)
+        except OSError:
+            # File delivery is complete. Retry locally when the desktop unlocks.
+            self.pending_images = paths
+            if paths == self.newly_saved:
+                logging.warning("图片已保存，等待剪贴板可用后重试")
+            return []
+        except Exception:
+            logging.exception("图片已保存，复制到剪贴板失败")
+            return []
+        self.images_copied = True
+        logging.info("图片已复制到剪贴板：%s 张", len(paths))
+        return paths
+
     def run_once(self) -> bool:
         self.newly_saved = []
         self.clipboard_copied = False
+        self.images_copied = False
+        pending_started = time.monotonic()
         with self.request("/pending") as response:
             items = json.load(response)
+        pending_seconds = time.monotonic() - pending_started
+        if items or pending_seconds >= 3:
+            logging.info("查询队列：%s 个文件，耗时 %.2f 秒", len(items), pending_seconds)
         success = True
         for item in items:
             try:
-                self.receive(item)
+                if item.get("kind") == "text":
+                    self.receive_text(item)
+                else:
+                    self.receive(item)
             except Exception:
                 logging.exception("接收失败，稍后重试：%s", item.get("name", "file"))
                 success = False
-        if self.clipboard and self.newly_saved:
+        # Give explicit text priority when a single poll includes both kinds.
+        images = [p for p in self.newly_saved if p.suffix.lower() in {
+            ".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp", ".tif",
+            ".tiff", ".heic", ".heif", ".avif", ".ico"
+        }]
+        if self.clipboard_copied:
+            self.pending_images = []
+        elif images and self.image_clipboard:
+            self.pending_images = images
+        copied = self.retry_images()
+        if self.notifier and (self.newly_saved or self.clipboard_copied or copied):
             try:
-                self.clipboard(self.newly_saved)
-                self.clipboard_copied = True
-                logging.info("已复制到剪贴板：%s 个文件", len(self.newly_saved))
-            except Exception:
-                logging.exception("复制到剪贴板失败，文件已保存")
-        if self.notifier and self.newly_saved:
-            try:
-                self.notifier(self.newly_saved)
+                self.notifier(self.newly_saved or copied)
             except Exception:
                 logging.exception("接收通知失败，文件已保存")
         return success
@@ -186,24 +249,33 @@ def main() -> int:
     if os.name == "nt":
         try:
             from .notifications import DesktopNotifier
-            from .clipboard import copy_files
+            from .clipboard import copy_text, copy_files
         except ImportError:
             from notifications import DesktopNotifier
-            from clipboard import copy_files
-        receiver.clipboard = copy_files
+            from clipboard import copy_text, copy_files
+        import ctypes
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        if user.OpenClipboard(None):
+            user.CloseClipboard()
+            logging.info("Windows 剪贴板可用")
+        else:
+            logging.warning("启动时剪贴板不可用，错误码 %d", ctypes.get_last_error())
+        receiver.clipboard = copy_text
+        receiver.image_clipboard = copy_files
         notifier = DesktopNotifier(receiver.destination)
-        receiver.notifier = lambda paths: notifier(paths, clipboard_copied=receiver.clipboard_copied)
-    interval = max(2, int(config.get("poll_seconds", 5)))
+        receiver.notifier = lambda paths: notifier(paths, clipboard_copied=receiver.clipboard_copied, images_copied=receiver.images_copied)
+    interval = max(2, int(config.get("poll_seconds", 2)))
     logging.info("电脑接收已启动")
     while True:
         try:
             success = receiver.run_once()
         except Exception:
             logging.exception("暂时无法接收，等待网络恢复")
+            receiver.retry_images()
             success = False
         if args.once:
             return 0 if success else 1
-        time.sleep(interval if success else max(15, interval))
+        time.sleep(interval if success else max(5, interval))
 
 
 if __name__ == "__main__":

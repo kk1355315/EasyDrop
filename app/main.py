@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -78,6 +79,8 @@ def init_db() -> None:
             """
         )
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
+        if "kind" not in columns:
+            connection.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'")
         if "target" not in columns:
             connection.execute("ALTER TABLE files ADD COLUMN target TEXT NOT NULL DEFAULT 'ipad'")
 
@@ -112,12 +115,14 @@ def api_auth(request: Request, target: str = "ipad") -> None:
     # Existing signed iPad shortcuts may pass their token in the query string.
     if target == "ipad" and not supplied:
         supplied = request.query_params.get("token", "")
-    expected = PC_PULL_TOKEN if target == "pc" else PULL_TOKEN
+    expected = {"phone": phone_key(), "pc": PC_PULL_TOKEN, "ipad": PULL_TOKEN}[target]
     if not expected or not supplied or not hmac.compare_digest(supplied, expected):
         raise HTTPException(status_code=401, detail="invalid token")
 
 
 def api_target(request: Request) -> str:
+    if request.url.path.startswith(f"{BASE_PATH}/api/phone/"):
+        return "phone"
     return "pc" if request.url.path.startswith(f"{BASE_PATH}/api/pc/") else "ipad"
 
 
@@ -183,6 +188,7 @@ async def lifespan(_: FastAPI):
     required_settings()
     init_db()
     cleanup_expired()
+    app.state.phone_ready = asyncio.Event()
     yield
 
 
@@ -209,6 +215,7 @@ def home(request: Request):
     content = content.replace('data-target="ipad"', f'data-target="{target}"')
     if target == "pc":
         content = content.replace("发到 iPad", "发到电脑")
+    content = content.replace('href="setup/"', f'href="{BASE_PATH}/setup/"')
     content = content.replace('href="static/', f'href="{BASE_PATH}/static/').replace('src="static/', f'src="{BASE_PATH}/static/')
     return HTMLResponse(content, headers={"Cache-Control": "no-store"})
 
@@ -231,7 +238,7 @@ def manifest(request: Request) -> JSONResponse:
     payload = {
         "name": "发到电脑" if pc else "发到 iPad",
         "short_name": "发到电脑" if pc else "发到 iPad",
-        "description": "把安卓里的照片和文件发到电脑" if pc else "把安卓里的照片和文件发到 iPad",
+        "description": "把照片和文件发到电脑" if pc else "把照片和文件发到 iPad",
         "id": f"{prefix}/",
         "start_url": f"{prefix}/",
         "scope": f"{prefix}/",
@@ -269,11 +276,11 @@ def service_worker(request: Request) -> FileResponse:
 @app.post(f"{BASE_PATH}/login")
 @app.post(f"{BASE_PATH}/pc/login")
 @app.post(f"{PC_BASE_PATH}/login")
-def login(request: Request, password: Annotated[str, Form()]):
+def login(request: Request, password: Annotated[str, Form()], setup: Annotated[bool, Form()] = False):
     prefix = PC_BASE_PATH if page_target(request) == "pc" else BASE_PATH
     if not hmac.compare_digest(password, LOGIN_PASSWORD):
-        return RedirectResponse(f"{prefix}/?error=1", status_code=303)
-    response = RedirectResponse(f"{prefix}/", status_code=303)
+        return RedirectResponse(f"{prefix}/?error=1" + ("&setup=1" if setup else ""), status_code=303)
+    response = RedirectResponse(f"{BASE_PATH}/setup/" if setup else f"{prefix}/", status_code=303)
     for cookie_path in (f"{BASE_PATH}/", f"{PC_BASE_PATH}/"):
         response.set_cookie(COOKIE_NAME, session_value(), max_age=90 * 24 * 3600, httponly=True, secure=True, samesite="lax", path=cookie_path)
     return response
@@ -288,7 +295,7 @@ def logout() -> RedirectResponse:
     return response
 
 
-async def store_files(files: list[UploadFile], target: str = "ipad") -> list[dict]:
+async def store_files(files: list[UploadFile], target: str = "ipad", *, kind: str = "file") -> list[dict]:
     if not files:
         raise HTTPException(status_code=400, detail="没有收到文件")
     results: list[dict] = []
@@ -310,13 +317,15 @@ async def store_files(files: list[UploadFile], target: str = "ipad") -> list[dic
                         raise HTTPException(status_code=413, detail=f"{original_name} 超过大小限制")
                     digest.update(chunk)
                     output.write(chunk)
-            mime = upload.content_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream"
+            mime = upload.content_type
+            if not mime or mime == "application/octet-stream":
+                mime = mimetypes.guess_type(original_name)[0] or "application/octet-stream"
             now = int(time.time())
-            db_rows.append((item_id, original_name, stored_name, mime, size, digest.hexdigest(), now, target))
+            db_rows.append((item_id, original_name, stored_name, mime, size, digest.hexdigest(), now, target, kind))
             results.append({"id": item_id, "name": original_name, "mime": mime, "size": size})
         with db() as connection:
             connection.executemany(
-                "INSERT INTO files (id, original_name, stored_name, mime, size, sha256, created_at, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO files (id, original_name, stored_name, mime, size, sha256, created_at, target, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 db_rows,
             )
         return results
@@ -338,14 +347,15 @@ async def share_upload(request: Request, background_tasks: BackgroundTasks):
     check_target(target)
     form = await request.form(max_part_size=MAX_FILE_BYTES)
     files = [value for _, value in form.multi_items() if isinstance(value, StarletteUploadFile)]
+    kind = "file" if files else "text"
     if not files:
-        text = "\n\n".join(str(form[key]).strip() for key in ("title", "text", "url") if key in form and str(form[key]).strip())
+        text = "\n\n".join(str(form[key]) for key in ("title", "text", "url") if key in form and str(form[key]).strip())
         if text:
             files = [UploadFile(filename="分享内容.txt", file=io.BytesIO(text.encode("utf-8")))]
         else:
             return HTMLResponse("<meta charset='utf-8'><p>这次分享没有附带文件或文字，请从相册或文件管理器重新分享。</p>", status_code=400)
     cleanup_expired()
-    stored = await store_files(files, target)
+    stored = await store_files(files, target, kind=kind)
     if target == "ipad":
         background_tasks.add_task(send_trigger_email, len(stored), [item["name"] for item in stored])
     label = "电脑" if target == "pc" else "iPad"
@@ -369,11 +379,37 @@ def share_landing(request: Request):
 
 @app.post(f"{BASE_PATH}/upload")
 @app.post(f"{PC_BASE_PATH}/upload")
-async def browser_upload(request: Request, background_tasks: BackgroundTasks, files: Annotated[list[UploadFile], File()], target: Annotated[Literal["ipad", "pc"], Form()] = "ipad"):
+async def browser_upload(request: Request, background_tasks: BackgroundTasks, files: Annotated[list[UploadFile], File()], target: Annotated[Literal["ipad", "pc", "phone"], Form()] = "ipad"):
     browser_auth(request)
+    return await deliver(files, target, background_tasks)
+
+
+def sender_key(source: str) -> str:
+    return hmac.new(SESSION_SECRET.encode(), f"send-only:v1:{source}".encode(), hashlib.sha256).hexdigest()
+
+
+@app.post(f"{BASE_PATH}/send/{{source}}/{{target}}")
+async def native_upload(request: Request, background_tasks: BackgroundTasks,
+                        source: Literal["pc", "ipad"], target: Literal["ipad", "pc", "phone"]):
+    supplied = request.headers.get("X-EasyDrop-Key", "")
+    if not hmac.compare_digest(supplied.encode(), sender_key(source).encode()):
+        raise HTTPException(401, "invalid sender key")
+    if source == target:
+        raise HTTPException(400, "请选择其他设备")
+    async with request.form(max_part_size=MAX_FILE_BYTES) as form:
+        files = [v for _, v in form.multi_items() if isinstance(v, StarletteUploadFile)]
+        kind = "file" if files else "text"
+        if not files and isinstance(form.get("text"), str) and form["text"]:
+            files = [UploadFile(filename="分享内容.txt", file=io.BytesIO(form["text"].encode()))]
+        return await deliver(files, target, background_tasks, kind=kind)
+
+
+async def deliver(files: list[UploadFile], target: str, background_tasks: BackgroundTasks, *, kind: str = "file"):
     check_target(target)
     cleanup_expired()
-    stored = await store_files(files, target)
+    stored = await store_files(files, target, kind=kind)
+    if target == "phone":
+        app.state.phone_ready.set()
     if target == "ipad":
         background_tasks.add_task(send_trigger_email, len(stored), [item["name"] for item in stored])
     return {"ok": True, "files": stored, "target": target}
@@ -387,14 +423,15 @@ def pending(request: Request):
     cleanup_expired()
     with db() as connection:
         rows = connection.execute(
-            "SELECT id, original_name, mime, size, sha256, created_at FROM files WHERE acknowledged_at IS NULL AND target = ? ORDER BY created_at, id",
+            "SELECT id, original_name, kind, mime, size, sha256, created_at FROM files WHERE acknowledged_at IS NULL AND target = ? ORDER BY created_at, rowid",
             (target,),
         ).fetchall()
-    api_prefix = f"{PUBLIC_BASE_URL}/api/pc" if target == "pc" else f"{PUBLIC_BASE_URL}/api"
+    api_prefix = f"{PUBLIC_BASE_URL}/api" + ("" if target == "ipad" else f"/{target}")
     return [{
         "id": row["id"],
         "name": row["original_name"],
         "mime": row["mime"],
+        "kind": row["kind"],
         "size": row["size"],
         "sha256": row["sha256"],
         "created_at": row["created_at"],
@@ -413,10 +450,15 @@ def get_row(item_id: str, target: str = "ipad") -> sqlite3.Row:
 
 @app.get(f"{BASE_PATH}/api/file/{{item_id}}")
 @app.get(f"{BASE_PATH}/api/pc/file/{{item_id}}")
+@app.get(f"{BASE_PATH}/api/phone/file/{{item_id}}")
 def download(item_id: str, request: Request):
     target = api_target(request)
     api_auth(request, target)
     row = get_row(item_id, target)
+    return file_response(row)
+
+
+def file_response(row: sqlite3.Row):
     path = FILES_DIR / row["stored_name"]
     if not path.is_file():
         raise HTTPException(status_code=404, detail="file missing")
@@ -428,17 +470,134 @@ def download(item_id: str, request: Request):
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
         },
     )
 
 
 @app.post(f"{BASE_PATH}/api/ack/{{item_id}}")
 @app.post(f"{BASE_PATH}/api/pc/ack/{{item_id}}")
+@app.post(f"{BASE_PATH}/api/phone/ack/{{item_id}}")
 def acknowledge(item_id: str, request: Request):
     target = api_target(request)
     api_auth(request, target)
     row = get_row(item_id, target)
+    return remove_file(row)
+
+
+def remove_file(row: sqlite3.Row):
+    item_id = row["id"]
     (FILES_DIR / row["stored_name"]).unlink(missing_ok=True)
     with db() as connection:
         connection.execute("DELETE FROM files WHERE id = ?", (item_id,))
     return {"ok": True, "id": item_id}
+
+
+# Phone downloads use the existing browser login. Receiver tokens stay device-specific.
+@app.get(f"{BASE_PATH}/inbox")
+@app.get(f"{PC_BASE_PATH}/inbox")
+def phone_inbox(request: Request):
+    browser_auth(request)
+    cleanup_expired()
+    with db() as connection:
+        rows = connection.execute(
+            "SELECT id, original_name AS name, size, created_at FROM files "
+            "WHERE target = 'phone' AND acknowledged_at IS NULL ORDER BY created_at DESC, id"
+        ).fetchall()
+    return JSONResponse([dict(row) for row in rows], headers={"Cache-Control": "private, no-store"})
+
+
+@app.get(f"{BASE_PATH}/inbox/{{item_id}}")
+@app.get(f"{PC_BASE_PATH}/inbox/{{item_id}}")
+def phone_download(request: Request, item_id: str):
+    browser_auth(request)
+    cleanup_expired()
+    return file_response(get_row(item_id, "phone"))
+
+
+@app.post(f"{BASE_PATH}/inbox/{{item_id}}/ack")
+@app.post(f"{PC_BASE_PATH}/inbox/{{item_id}}/ack")
+def phone_ack(request: Request, item_id: str):
+    browser_auth(request)
+    return remove_file(get_row(item_id, "phone"))
+
+
+def phone_key() -> str:
+    return hmac.new(SESSION_SECRET.encode(), b"receive-only:v1:phone", hashlib.sha256).hexdigest()
+
+
+@app.post(f"{BASE_PATH}/api/phone/enroll")
+def enroll_phone(request: Request):
+    browser_auth(request)
+    return JSONResponse({"token": phone_key()}, headers={"Cache-Control": "no-store"})
+
+
+@app.get(f"{BASE_PATH}/api/phone/pending")
+async def phone_pending(request: Request, wait: bool = False):
+    api_auth(request, "phone")
+    ready = request.app.state.phone_ready
+    ready.clear()
+    items = await asyncio.to_thread(pending, request)
+    if items or not wait:
+        return items
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=25)
+    except asyncio.TimeoutError:
+        return []
+    return await asyncio.to_thread(pending, request)
+
+
+@app.get(f"{BASE_PATH}/setup/")
+def setup(request: Request):
+    if not valid_session(request.cookies.get(COOKIE_NAME)):
+        return RedirectResponse(f"{BASE_PATH}/?setup=1", status_code=303)
+    return FileResponse(STATIC_DIR / "setup.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get(f"{BASE_PATH}/setup/config/{{target}}")
+def setup_config(request: Request, target: Literal["phone", "pc", "clipboard"]):
+    browser_auth(request)
+    if target == "clipboard":
+        return JSONResponse({"url": f"{PUBLIC_BASE_URL}/ipad-text", "key": sender_key("ipad-clipboard")},
+                            headers={"Cache-Control": "private, no-store"})
+    return JSONResponse({"url": f"{PUBLIC_BASE_URL}/send/ipad/{target}", "key": sender_key("ipad")},
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@app.get(f"{BASE_PATH}/setup/{{package}}")
+def package_download(package: Literal["phone.shortcut", "pc.shortcut", "clipboard.shortcut", "EasyDrop.apk"]):
+    name = {"clipboard.shortcut": "接收文字.shortcut", "phone.shortcut": "发到手机.shortcut", "pc.shortcut": "发到电脑.shortcut"}.get(package, package)
+    path = STATIC_DIR.parent / "packages" / package
+    if not path.is_file():
+        raise HTTPException(404, "安装包未发布")
+    media = "application/vnd.android.package-archive" if package.endswith(".apk") else "application/octet-stream"
+    return FileResponse(path, filename=name, media_type=media, headers={"Cache-Control": "no-store"})
+
+
+def ipad_text_auth(request: Request):
+    key = request.headers.get("X-EasyDrop-Key", "")
+    if not hmac.compare_digest(key.encode(), sender_key("ipad-clipboard").encode()):
+        raise HTTPException(401, "invalid key")
+
+
+@app.get(f"{BASE_PATH}/ipad-text")
+def ipad_text(request: Request):
+    ipad_text_auth(request)
+    cleanup_expired()
+    with db() as connection:
+        rows = connection.execute(
+            "SELECT id, stored_name FROM files WHERE target='ipad' AND kind='text' "
+            "AND acknowledged_at IS NULL ORDER BY created_at, rowid"
+        ).fetchall()
+    items = [{"text": (FILES_DIR / row["stored_name"]).read_text(encoding="utf-8"),
+              "ack": f"{PUBLIC_BASE_URL}/ipad-text/{row['id']}"} for row in rows]
+    return JSONResponse({"items": items}, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post(f"{BASE_PATH}/ipad-text/{{item_id}}")
+def ipad_text_ack(request: Request, item_id: str):
+    ipad_text_auth(request)
+    row = get_row(item_id, "ipad")
+    if row["kind"] != "text":
+        raise HTTPException(404, "text not found")
+    return remove_file(row)

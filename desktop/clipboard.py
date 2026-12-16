@@ -1,6 +1,8 @@
-"""Copy received files using Windows' standard file-copy clipboard format."""
+"""Windows clipboard support for text, original files and bitmap pasting."""
 from __future__ import annotations
 
+import io
+import logging
 import os
 from pathlib import Path
 import struct
@@ -24,6 +26,58 @@ def copy_files(paths: list[Path]) -> None:
         if not path.is_file():
             raise FileNotFoundError(path)
 
+    # A locked desktop can deny access. Avoid decoding a large photo on each retry.
+    import ctypes as c
+    user = c.WinDLL("user32", use_last_error=True)
+    if user.OpenClipboard(None):
+        user.CloseClipboard()
+    elif c.get_last_error() == 5:
+        raise PermissionError("当前桌面暂不可用")
+    images = []
+    if len(paths) == 1:
+        try:
+            images = image_formats(paths[0])
+        except Exception:
+            logging.exception("无法生成位图，仍复制原始图片文件")
+    try:
+        _write(file_drop_payload(paths), False, images)
+    except (MemoryError, OSError):
+        if not images:
+            raise
+        _write(file_drop_payload(paths), False)
+
+
+def image_formats(path: Path) -> list[tuple[int | str, bytes]]:
+    """CF_DIB for editors, PNG for transparency. Never modify the saved file."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as source:
+        if source.width * source.height > 40_000_000:
+            return []
+        image = ImageOps.exif_transpose(source)
+        alpha = "A" in image.getbands() or "transparency" in image.info
+        result = []
+        if alpha:
+            rgba = image.convert("RGBA")
+            png = io.BytesIO()
+            rgba.save(png, "PNG")
+            result.append(("PNG", png.getvalue()))
+            rgb = Image.new("RGB", image.size, "white")
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            rgb = image.convert("RGB")
+        bmp = io.BytesIO()
+        rgb.save(bmp, "BMP")
+        result.append((8, bmp.getvalue()[14:]))  # omit the BMP file header
+        return result
+
+
+def copy_text(text: str) -> None:
+    if not text or "\0" in text:
+        raise ValueError("无法复制空文字或包含空字符的内容")
+    _write((text + "\0").encode("utf-16-le"), True)
+
+
+def _write(data: bytes, is_text: bool, images=()) -> None:
     import ctypes as c
     from ctypes import wintypes as w
     user = c.WinDLL("user32", use_last_error=True)
@@ -50,15 +104,24 @@ def copy_files(paths: list[Path]) -> None:
     user.RegisterClipboardFormatW.argtypes = [w.LPCWSTR]
     user.RegisterClipboardFormatW.restype = w.UINT
 
-    effect_format = user.RegisterClipboardFormatW("Preferred DropEffect")
-    if not effect_format:
-        raise c.WinError(c.get_last_error())
+    if is_text:
+        entries = [(13, data)]  # CF_UNICODETEXT
+    else:
+        effect_format = user.RegisterClipboardFormatW("Preferred DropEffect")
+        if not effect_format:
+            raise c.WinError(c.get_last_error())
+        entries = []
+        for fmt, payload in images:
+            code = user.RegisterClipboardFormatW(fmt) if isinstance(fmt, str) else fmt
+            if code:
+                entries.append((code, payload))
+        entries.extend([(15, data), (effect_format, struct.pack("<I", 1))])
     allocated = []
     window = None
     try:
         # Prepare all memory before replacing the clipboard's current content.
         formats = []
-        for format_id, payload in ((15, file_drop_payload(paths)), (effect_format, struct.pack("<I", 1))):
+        for format_id, payload in entries:
             handle = kernel.GlobalAlloc(0x42, len(payload))  # GMEM_MOVEABLE | GMEM_ZEROINIT
             if not handle:
                 raise MemoryError("剪贴板内存分配失败")
@@ -79,6 +142,8 @@ def copy_files(paths: list[Path]) -> None:
         for _ in range(20):
             if user.OpenClipboard(window):
                 break
+            if c.get_last_error() == 5:
+                raise PermissionError("当前进程无法访问 Windows 剪贴板")
             time.sleep(0.05)
         else:
             raise OSError("剪贴板正被其他程序占用")
@@ -89,6 +154,9 @@ def copy_files(paths: list[Path]) -> None:
                 if not user.SetClipboardData(format_id, handle):
                     raise c.WinError(c.get_last_error())
                 allocated.remove(handle)  # Windows now owns this memory.
+            if not is_text:
+                logging.info("剪贴板格式验证：位图=%s，文件=%s",
+                             bool(user.IsClipboardFormatAvailable(8)), bool(user.IsClipboardFormatAvailable(15)))
         finally:
             user.CloseClipboard()
     finally:
