@@ -574,7 +574,11 @@ def package_download(package: Literal["phone.shortcut", "pc.shortcut", "clipboar
     if not path.is_file():
         raise HTTPException(404, "安装包未发布")
     media = "application/vnd.android.package-archive" if package.endswith(".apk") else "application/octet-stream"
-    return FileResponse(path, filename=name, media_type=media, headers={"Cache-Control": "no-store"})
+    # iPad Safari：中文名放 filename*（快捷指令导入后的名字取自文件名，邮件自动化按名字调用），
+    # 同时给 ASCII 的 filename 作回退；nosniff 防止 iPadOS 26 把下载的文件当成 HTML。
+    disposition = f"attachment; filename=\"{package}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
+    return FileResponse(path, media_type=media, headers={
+        "Cache-Control": "no-store", "Content-Disposition": disposition, "X-Content-Type-Options": "nosniff"})
 
 
 def public_origin() -> str:

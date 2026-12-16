@@ -2,7 +2,7 @@ import io
 import sqlite3
 import struct
 import urllib.error
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi.testclient import TestClient
 import pytest
@@ -530,3 +530,15 @@ def test_receiver_allows_http_only_for_loopback(tmp_path):
     Receiver({**base, "server_url": "http://127.0.0.1:18832/drop"}, tmp_path)
     with pytest.raises(ValueError):
         Receiver({**base, "server_url": "http://example.test/drop"}, tmp_path)
+
+
+def test_ipad_shortcut_downloads_keep_chinese_names_and_are_not_sniffed(pc_client):
+    client, _ = pc_client
+    for package, name in [("receive.shortcut", "接收文件新"), ("phone.shortcut", "发到手机"),
+                          ("pc.shortcut", "发到电脑"), ("clipboard.shortcut", "接收文字")]:
+        response = client.get(f"/drop/setup/{package}")
+        assert response.status_code == 200 and response.content.startswith(b"AEA1")
+        disposition = response.headers["content-disposition"]
+        assert f'filename="{package}"' in disposition
+        assert "filename*=UTF-8''" + quote(name + ".shortcut") in disposition
+        assert response.headers["x-content-type-options"] == "nosniff"
