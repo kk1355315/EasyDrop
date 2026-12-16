@@ -57,16 +57,22 @@ https://drop.example.com/drop/setup/
 
 **之后每台设备只需打开这个网址、登录，按页面上对应设备的一节点几下按钮。** 令牌和密钥都由设置页一键复制或直接带入，不用抄写。
 
-> 2026 年 12 月之前部署的老服务器：`git pull` 后运行 `sudo bash deploy/enable-pc.sh`（会生成电脑令牌并重建服务），设置页就有完整功能。
+> 2026 年 12 月之前部署的老服务器：运行 `sudo bash deploy/update.sh` 更新，再运行 `sudo bash deploy/enable-pc.sh` 生成电脑令牌，设置页就有完整功能。
 
 ## 2. 安卓手机
 
-用 Chrome 打开设置页的「安卓手机」一节：
+用 Chrome 打开设置页，选「安卓手机」：
 
-1. **发送**：点「打开“发到 iPad”」「打开“发到电脑”」，分别在打开的页面上点「安装到手机分享菜单」。系统分享菜单里就有了这两个入口，照片、文件、文字、链接都能分享。
-2. **接收**：点「下载安装包」装上 EasyDrop 应用（需要安卓 10 及以上），回到设置页点「一键配置」，应用会自动打开并连上服务器，不用输入。允许通知，并在系统设置里允许 EasyDrop 自启动和后台运行（vivo、小米、华为等系统默认会限制，不开会收不到）。
+1. **安装 EasyDrop 应用**（安卓 10 及以上）：点「下载安装包」安装。
+2. **一键配置**：点「一键配置」，应用自动打开并连上服务器，不用输入。
+3. **允许后台运行**：在系统设置里允许 EasyDrop 的通知、自启动和后台运行（vivo、小米、华为等系统默认会限制，不开会收不到）。应用里有直达按钮。
 
-应用常驻一个“自动接收”通知，用长连接等待新文件。文件存到「下载 / EasyDrop」，文字直接复制到剪贴板。文件校验并保存后，服务器副本才会删除。应用内可以随时暂停。
+一个应用同时负责收和发：
+
+- **发送**：在任意应用里点「分享」，选「发到电脑」或「发到 iPad」。上传在后台进行，通知栏显示进度和结果。
+- **接收**：常驻一个“自动接收”通知，用长连接等待新文件。文件存到「下载 / EasyDrop」，文字直接复制到剪贴板。文件校验并保存后，服务器副本才会删除。应用内可以随时暂停。
+
+不想装应用的话，设置页里也提供网页版分享入口（Chrome 的“安装到手机分享菜单”），只能发送、不能自动接收。
 
 ## 3. iPad
 
@@ -124,7 +130,7 @@ https://drop.example.com/drop/setup/
 ```bash
 sudo docker compose ps                         # 状态
 sudo docker compose logs -f                    # 日志
-git pull && sudo docker compose up -d --build  # 更新
+sudo bash deploy/update.sh                     # 更新（代码、安卓应用一起更新，配置和数据不变）
 sudo docker compose restart                    # 重启
 ```
 
@@ -158,7 +164,7 @@ docker compose up -d
 | `POST /drop/upload`、`/drop/share`、`/drop-pc/share` | 登录 Cookie | 网页上传、安卓分享入口 |
 | `GET /drop/setup/device/{android\|ipad\|windows}` | 登录 Cookie | 设置页的一键配置（安卓配置链接、iPad 接收令牌、Windows 安装命令） |
 | `GET /drop/setup/client/{文件}` | 公开 | Windows 客户端源码，供一键安装命令下载，不含任何配置 |
-| `POST /drop/send/{pc\|ipad}/{目标}` | `X-EasyDrop-Key` 发送密钥 | 电脑、iPad 原生发送；`files` 字段传文件，`text` 字段传文字 |
+| `POST /drop/send/{pc\|ipad\|phone}/{目标}` | `X-EasyDrop-Key` 发送密钥 | 电脑、iPad、安卓应用发送；`files` 字段传文件，`text` 字段传文字 |
 | `GET /drop/api/pending` · `GET /drop/api/file/{id}` · `POST /drop/api/ack/{id}` | `Bearer PULL_TOKEN` | iPad 取件、下载、确认删除 |
 | `/drop/api/pc/…`（同上三个） | `Bearer PC_PULL_TOKEN` | 电脑取件 |
 | `/drop/api/phone/…`（同上三个，`pending?wait=true` 长轮询） | 手机接收密钥 | 安卓应用取件 |
@@ -177,7 +183,7 @@ python -m pytest
 |---|---|
 | `app/` | 服务端（FastAPI）和网页；`app/packages/` 放安装页提供下载的快捷指令和安卓安装包 |
 | `desktop/` | Windows 客户端：`EasyDrop.cs`（悬浮球、发送，并看管接收）、`receiver.py`（接收）、`install.ps1` |
-| `android/` | 安卓接收应用源码，不依赖 Gradle |
+| `android/` | 安卓应用源码（接收 + 分享菜单发送），不依赖 Gradle |
 | `shortcut/` | iPad 快捷指令：已签名的「接收文件新」，以及生成发送 / 接收文字模板的 `build_share.py` |
 | `deploy/` | 一键部署、启用电脑功能、Nginx 示例 |
 

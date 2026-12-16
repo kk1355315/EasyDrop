@@ -392,7 +392,7 @@ def sender_key(source: str) -> str:
 
 @app.post(f"{BASE_PATH}/send/{{source}}/{{target}}")
 async def native_upload(request: Request, background_tasks: BackgroundTasks,
-                        source: Literal["pc", "ipad"], target: Literal["ipad", "pc", "phone"]):
+                        source: Literal["pc", "ipad", "phone"], target: Literal["ipad", "pc", "phone"]):
     supplied = request.headers.get("X-EasyDrop-Key", "")
     if not hmac.compare_digest(supplied.encode(), sender_key(source).encode()):
         raise HTTPException(401, "invalid sender key")
@@ -531,7 +531,7 @@ def phone_key() -> str:
 @app.post(f"{BASE_PATH}/api/phone/enroll")
 def enroll_phone(request: Request):
     browser_auth(request)
-    return JSONResponse({"token": phone_key()}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"token": phone_key(), "send": sender_key("phone")}, headers={"Cache-Control": "no-store"})
 
 
 @app.get(f"{BASE_PATH}/api/phone/pending")
@@ -588,7 +588,8 @@ def device_setup(request: Request, device: Literal["android", "ipad", "windows"]
     browser_auth(request)
     headers = {"Cache-Control": "private, no-store"}
     if device == "android":
-        query = urllib.parse.urlencode({"base": PUBLIC_BASE_URL, "token": phone_key()})
+        # token 用于接收，send 用于安卓应用自带的「发到电脑 / 发到 iPad」分享入口
+        query = urllib.parse.urlencode({"base": PUBLIC_BASE_URL, "token": phone_key(), "send": sender_key("phone")})
         fallback = urllib.parse.quote(f"{PUBLIC_BASE_URL}/setup/#android", safe="")
         link = (f"intent://setup?{query}#Intent;scheme=easydrop;package=xyz.easydrop.receive;"
                 f"S.browser_fallback_url={fallback};end")

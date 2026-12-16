@@ -2,102 +2,191 @@
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EasyDrop · 设备设置</title><link rel="stylesheet" href="../static/style.css">
 <style>
-h2{font-size:22px;margin:30px 0 4px;padding-top:22px;border-top:1px solid #e8ebf1}h3{font-size:16px;margin:18px 0 6px}
-p,li{line-height:1.6;color:#53617a}ol{padding-left:22px;margin:6px 0}a{color:#2457e6}code{background:#f1f4fa;padding:1px 6px;border-radius:6px;word-break:break-all}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0}
-.row button,.row a.btn{width:auto;margin:0;padding:10px 14px;font-size:15px}
-a.btn{display:inline-block;border-radius:14px;background:#2457e6;color:#fff;font-weight:700;text-decoration:none}
-button.light{background:#eef2fc;color:#2457e6}
-nav a{margin-right:14px}small{color:#63718a}.tip{color:#137953;margin:6px 0}.tip:empty{display:none}.warn{color:#b0541c}
-pre{white-space:pre-wrap;background:#f6f8fc;border-radius:12px;padding:12px;font-size:14px;color:#344158}
+main.card{padding-top:24px}
+h1{font-size:26px;margin-bottom:4px}
+.lead{margin:0 0 18px;color:#6c7485}
+.tabs{position:sticky;top:0;z-index:2;display:flex;gap:6px;padding:6px;margin:0 -6px 18px;background:#eef2fa;border-radius:16px}
+.tabs button{flex:1;margin:0;padding:11px 6px;border-radius:12px;background:transparent;color:#4a5670;font-size:15px;font-weight:650}
+.tabs button[aria-selected=true]{background:#fff;color:#1d4fd8;box-shadow:0 2px 8px rgba(30,50,100,.12)}
+section[hidden]{display:none}
+.step{display:grid;grid-template-columns:34px 1fr;gap:0 12px;padding:16px 0;border-bottom:1px solid #eef0f5}
+.num{width:30px;height:30px;border-radius:50%;background:#e8eefc;color:#2457e6;font-weight:800;display:grid;place-items:center;font-size:15px}
+.step.done .num{background:#17a765;color:#fff}
+.step h3{margin:4px 0 4px;font-size:17px}
+.step p{margin:0 0 10px;color:#5b667c;line-height:1.55;font-size:15px}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
+.actions button,.actions a{width:auto;margin:0;padding:10px 14px;font-size:15px;border-radius:12px;font-weight:700;text-decoration:none;display:inline-block}
+.actions a{background:#2457e6;color:#fff}
+.actions .light{background:#eef2fc;color:#2457e6}
+.tip{color:#137953;font-size:14px;margin:8px 0 0}.tip:empty{display:none}
+.warn{color:#b0541c}
+.use{margin-top:18px;padding:14px 16px;background:#f5f8ff;border-radius:16px;color:#3d4a63;line-height:1.6;font-size:15px}
+.use b{color:#1d2b47}
+pre{white-space:pre-wrap;background:#f6f8fc;border-radius:12px;padding:12px;font-size:14px;color:#344158;margin:0 0 10px}
+details{margin-top:16px;border-top:0;padding-top:0}
+small{color:#7a8396}
 </style>
-<main class="card"><h1>EasyDrop 设备设置</h1>
-<p class="muted">每台设备只需设置一次。打开对应的一节，按顺序点按钮即可。</p>
-<nav><a href="#android">安卓手机</a><a href="#ipad">iPad</a><a href="#windows">Windows 电脑</a></nav>
+<main class="card">
+<h1>EasyDrop 设备设置</h1>
+<p class="lead">选你正在用的设备，按顺序点按钮。每台设备只需设置一次。</p>
+<div class="tabs" role="tablist">
+  <button role="tab" data-tab="android">安卓手机</button>
+  <button role="tab" data-tab="ipad">iPad</button>
+  <button role="tab" data-tab="windows">Windows 电脑</button>
+</div>
 
-<h2 id="android">安卓手机</h2>
-<h3>1. 发送：添加两个分享入口</h3>
-<p>用 Chrome 依次打开下面两个页面，点页面上的「安装到手机分享菜单」。装好后，系统分享菜单里会有「发到 iPad」和「发到电脑」。</p>
-<div class="row"><a class="btn" id="pwa-ipad" href="../">打开「发到 iPad」</a><a class="btn" id="pwa-pc" href="#">打开「发到电脑」</a></div>
-<h3>2. 接收：安装 EasyDrop 应用</h3>
-<div class="row"><a class="btn" href="EasyDrop.apk">下载安装包</a><button type="button" id="android-link" class="light">装好后点这里一键配置</button></div>
-<p class="tip" id="android-tip"></p>
-<p>一键配置会打开应用并自动连上本服务器，不用输入任何东西。然后允许通知，并在系统设置里允许 EasyDrop 自启动和后台运行（vivo、小米、华为等系统默认会限制，不开会收不到）。收到的文字直接复制到剪贴板，其他文件保存到「下载 / EasyDrop」。</p>
+<section id="android">
+  <div class="step" data-step="a1"><div class="num">1</div><div>
+    <h3>安装 EasyDrop 应用</h3>
+    <p>下载后点开安装（需要安卓 10 及以上）。如果提示来源未知，选「仍要安装」。已装旧版的直接覆盖安装。</p>
+    <div class="actions"><a href="EasyDrop.apk" data-done="a1">下载安装包</a></div>
+  </div></div>
+  <div class="step" data-step="a2"><div class="num">2</div><div>
+    <h3>一键配置</h3>
+    <p>自动打开应用并连上本服务器，不用输入任何东西。看到「自动接收已开启」就好了。</p>
+    <div class="actions"><button type="button" id="android-link" data-done="a2">一键配置</button></div>
+    <p class="tip" id="android-tip"></p>
+  </div></div>
+  <div class="step" data-step="a3"><div class="num">3</div><div>
+    <h3>允许后台运行</h3>
+    <p>在系统设置里允许 EasyDrop 的通知、自启动和后台运行。vivo、小米、华为等系统默认会限制，不开会收不到。应用里有「打开系统应用设置」按钮直达。</p>
+    <div class="actions"><button type="button" class="light" data-done="a3">我已设置好</button></div>
+  </div></div>
+  <div class="use"><b>发送</b>：在任意应用里点「分享」，选「发到电脑」或「发到 iPad」。<br><b>接收</b>：文件自动存到「下载 / EasyDrop」，文字直接进剪贴板。</div>
+  <details><summary>不想装应用？用网页分享入口</summary>
+    <p>用 Chrome 打开下面的页面，点页面上的「安装到手机分享菜单」。只能发送，不能自动接收。</p>
+    <div class="actions"><a class="light" href="../">「发到 iPad」网页入口</a><a class="light" id="pwa-pc" href="#">「发到电脑」网页入口</a></div>
+  </details>
+</section>
 
-<h2 id="ipad">iPad</h2>
-<p>请用 Safari 打开本页。快捷指令添加时会请你粘贴配置：先点对应的「复制」，再打开快捷指令，在提示框里粘贴。</p>
-<p><a href="../static/EasyDrop-iPad.zip" download="EasyDrop-iPad.zip">一次下载全部快捷指令（ZIP）</a>：单独下载时文件名若出现乱码，改用它，在「文件 → 下载项」里轻点解压。</p>
-<h3>1. 接收文件</h3>
-<div class="row"><a class="btn" download="接收文件新.shortcut" href="receive.shortcut">下载「接收文件新」</a></div>
-<p>添加时会问两项，依次复制粘贴：</p>
-<div class="row"><button type="button" class="light" data-ipad="server">复制服务器地址</button><button type="button" class="light" data-ipad="token">复制访问令牌</button></div>
-<h3>2. 发送，以及接收文字</h3>
-<div class="row"><button type="button" class="light" data-id="phone">复制配置</button><a class="btn" download="发到手机.shortcut" href="phone.shortcut">下载「发到手机」</a></div>
-<div class="row"><button type="button" class="light" data-id="pc">复制配置</button><a class="btn" download="发到电脑.shortcut" href="pc.shortcut">下载「发到电脑」</a></div>
-<div class="row"><button type="button" class="light" data-id="clipboard">复制配置</button><a class="btn" download="接收文字.shortcut" href="clipboard.shortcut">下载「接收文字」</a></div>
-<p class="tip" id="tip"></p>
-<p>四个都添加后，在快捷指令 App 里把「接收文件新」和「接收文字」各手动运行一次，允许访问网络、「照片」和 iCloud Drive。以后在任何 App 里选中内容 → 分享 →「发到手机」或「发到电脑」；分享菜单里没有的话，在菜单底部点「编辑操作」添加。</p>
-<h3>3. 邮件自动化（苹果不允许网页代建，需手动一次）</h3>
-<p class="warn" id="mail-warn" hidden>服务器没有配置发信邮箱，iPad 不会被自动唤醒。需要 iPad 自动接收的话，在服务器上重新运行部署脚本并填写发信邮箱。</p>
+<section id="ipad" hidden>
+  <p class="lead">请用 Safari 打开本页。点「复制并打开」后，在快捷指令弹出的输入框里粘贴即可。</p>
+  <div class="step" data-step="i1"><div class="num">1</div><div>
+    <h3>接收文件</h3>
+    <p>先下载「接收文件新」。添加时它会问两项，依次复制粘贴：</p>
+    <div class="actions"><a href="receive.shortcut" download="接收文件新.shortcut">下载「接收文件新」</a>
+      <button type="button" class="light" data-ipad="server">复制服务器地址</button>
+      <button type="button" class="light" data-ipad="token" data-done="i1">复制访问令牌</button></div>
+  </div></div>
+  <div class="step" data-step="i2"><div class="num">2</div><div>
+    <h3>发到手机</h3><p>添加后出现在分享菜单里。</p>
+    <div class="actions"><button type="button" data-shortcut="phone" data-done="i2">复制配置并打开</button></div>
+  </div></div>
+  <div class="step" data-step="i3"><div class="num">3</div><div>
+    <h3>发到电脑</h3><p>添加后出现在分享菜单里。</p>
+    <div class="actions"><button type="button" data-shortcut="pc" data-done="i3">复制配置并打开</button></div>
+  </div></div>
+  <div class="step" data-step="i4"><div class="num">4</div><div>
+    <h3>接收文字</h3><p>发给 iPad 的文字会直接进剪贴板。</p>
+    <div class="actions"><button type="button" data-shortcut="clipboard" data-done="i4">复制配置并打开</button></div>
+  </div></div>
+  <p class="tip" id="tip"></p>
+  <div class="step" data-step="i5"><div class="num">5</div><div>
+    <h3>各运行一次</h3>
+    <p>在快捷指令 App 里把「接收文件新」和「接收文字」各手动运行一次，允许访问网络、「照片」和 iCloud Drive。</p>
+    <div class="actions"><button type="button" class="light" data-done="i5">已运行</button></div>
+  </div></div>
+  <div class="step" data-step="i6"><div class="num">6</div><div>
+    <h3>邮件自动化（只需一次）</h3>
+    <p class="warn" id="mail-warn" hidden>服务器没有配置发信邮箱，iPad 不会被自动唤醒。需要的话在服务器上重新运行部署脚本，填写发信邮箱。</p>
+    <p>苹果不允许网页代建自动化，照着建一次：</p>
 <pre>快捷指令 → 自动化 → 右上角「+」→ 电子邮件
   主题包含：<b id="subject">DROP_READY</b>
   账户：部署时填写的 iCloud 邮箱
-  发件人、收件人：留空
-  运行方式：立即运行
+  运行方式：立即运行（关闭「运行前询问」）
 下一步 → 添加两个动作：
-  运行快捷指令 → 接收文字
-  运行快捷指令 → 接收文件新</pre>
-<p>确认没有打开「运行前询问」。以后有内容发给 iPad 时，服务器会发一封邮件，iPad 自动接收：照片和视频进「照片」，其他文件进 iCloud Drive 的 easydrop 文件夹，文字进剪贴板。</p>
+  运行快捷指令「接收文字」
+  运行快捷指令「接收文件新」</pre>
+    <div class="actions"><button type="button" class="light" data-done="i6">已建好</button></div>
+  </div></div>
+  <div class="use"><b>发送</b>：在任意 App 里选中内容 →「分享」→「发到手机」或「发到电脑」。没看到的话，在分享菜单底部「编辑操作」里添加。<br><b>接收</b>：照片和视频进「照片」，其他文件进 iCloud Drive 的 easydrop 文件夹，文字进剪贴板。</div>
+  <details><summary>快捷指令打不开或文件名乱码？</summary>
+    <p><a href="../static/EasyDrop-iPad.zip" download="EasyDrop-iPad.zip">一次下载全部快捷指令（ZIP）</a>，在「文件 → 下载项」里轻点解压，再逐个打开。配置可以用下面的按钮单独复制：</p>
+    <div class="actions"><button type="button" class="light" data-id="phone">复制「发到手机」配置</button><button type="button" class="light" data-id="pc">复制「发到电脑」配置</button><button type="button" class="light" data-id="clipboard">复制「接收文字」配置</button></div>
+  </details>
+</section>
 
-<h2 id="windows">Windows 电脑</h2>
-<ol>
-<li>点下面的按钮复制安装命令。</li>
-<li>在电脑上右键「开始」按钮，选「终端」或「Windows PowerShell」（不需要管理员）。</li>
-<li>粘贴，回车，等它提示安装完成（第一次约一两分钟）。</li>
-</ol>
-<div class="row"><button type="button" id="win-copy">复制安装命令</button></div>
-<p class="tip" id="win-tip"></p>
-<p>装好后屏幕边上会出现一个小圆球：在任何地方复制内容后点它，选发到手机或 iPad；也可以在资源管理器里右键文件 →「发到手机 / 发到 iPad」。发给电脑的文件自动保存到桌面的 EasyDrop 文件夹。电脑上没有 Python 时会自动下载一个只给 EasyDrop 用的便携版，不影响系统。</p>
+<section id="windows" hidden>
+  <div class="step" data-step="w1"><div class="num">1</div><div>
+    <h3>复制安装命令</h3>
+    <p>命令里带着这台服务器的地址和你的密钥，请勿转发。</p>
+    <div class="actions"><button type="button" id="win-copy" data-done="w1">复制安装命令</button></div>
+    <p class="tip" id="win-tip"></p>
+  </div></div>
+  <div class="step" data-step="w2"><div class="num">2</div><div>
+    <h3>粘贴运行</h3>
+    <p>在电脑上右键「开始」按钮，选「终端」或「Windows PowerShell」（不需要管理员），粘贴，回车。等它显示「安装完成」，第一次大约一两分钟。电脑上没有 Python 时会自动下载一个只给 EasyDrop 用的便携版，不影响系统。</p>
+    <div class="actions"><button type="button" class="light" data-done="w2">已装好</button></div>
+  </div></div>
+  <div class="use"><b>发送</b>：复制任何内容后点屏幕边上的小圆球，选发到手机或 iPad；或在资源管理器里右键文件 →「发到手机 / 发到 iPad」。<br><b>接收</b>：文件自动存到桌面的 EasyDrop 文件夹并弹出通知，文字和图片同时进剪贴板。</div>
+</section>
 
-<small>本页的配置和命令是你的个人凭据，请勿转发。</small>
-<p><a href="../">返回 EasyDrop</a></p></main>
+<p style="margin-top:22px"><small>本页的配置和命令是你的个人凭据，请勿转发。</small> · <a href="../">返回 EasyDrop</a></p>
+</main>
 <script>
 const base = new URL('..', location.href).href.replace(/\/$/, '');
 document.querySelector('#pwa-pc').href = base + '-pc/';
+
+// 标签切换（记在网址里，刷新或分享链接都停在同一个标签）
+const tabs = [...document.querySelectorAll('[data-tab]')];
+function show(name) {
+  if (!tabs.some(t => t.dataset.tab === name)) name = 'android';
+  for (const t of tabs) t.setAttribute('aria-selected', t.dataset.tab === name);
+  for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== name;
+  history.replaceState(null, '', '#' + name);
+}
+for (const t of tabs) t.onclick = () => show(t.dataset.tab);
+show(location.hash.slice(1));
+
+// 点过的步骤打勾（只记在这台设备上）
+function done(step) { localStorage.setItem('easydrop-' + step, '1'); mark(); }
+function mark() { for (const s of document.querySelectorAll('[data-step]')) s.classList.toggle('done', !!localStorage.getItem('easydrop-' + s.dataset.step)); }
+document.addEventListener('click', e => { const el = e.target.closest('[data-done]'); if (el) done(el.dataset.done); });
+mark();
+
+// 配置预取：Safari 只允许在点击的那一刻写剪贴板，点击时数据最好已经到手
 const cache = {};
 function load(url) {
   return cache[url] ??= fetch(url, {cache: 'no-store'}).then(r => r.ok ? r.json()
     : r.json().then(e => Promise.reject(e.detail || r.status), () => Promise.reject(r.status)));
 }
-async function copy(text, button, tip) {
-  try { await navigator.clipboard.writeText(text); button.textContent = '已复制'; tip.textContent = '已复制，去粘贴吧。'; }
-  catch { prompt('请手动复制', text); }
-}
-function fail(tip, error) { tip.textContent = typeof error === 'string' ? error : '读取失败，请刷新页面或重新登录。'; }
-// 先预取：Safari 只允许在点击的那一刻写剪贴板，点击时数据最好已经到手
-for (const b of document.querySelectorAll('[data-id]')) load('config/' + b.dataset.id).catch(() => {});
+for (const id of ['phone', 'pc', 'clipboard']) load('config/' + id).catch(() => {});
 load('device/ipad').then(v => {
   document.querySelector('#subject').textContent = v.subject;
   document.querySelector('#mail-warn').hidden = v.mail;
 }, () => {});
 load('device/windows').catch(() => {});
-for (const b of document.querySelectorAll('[data-id]')) b.onclick = () => {
-  const tip = document.querySelector('#tip');
-  load('config/' + b.dataset.id).then(v => copy(JSON.stringify(v), b, tip), e => fail(tip, e));
+load('device/android').catch(() => {});
+
+async function copy(text, tip) {
+  try { await navigator.clipboard.writeText(text); tip.textContent = '已复制。'; return true; }
+  catch { prompt('请手动复制', text); return false; }
+}
+function fail(tip, error) { tip.textContent = typeof error === 'string' ? error : '读取失败，请刷新页面或重新登录。'; }
+const ipadTip = document.querySelector('#tip');
+
+for (const b of document.querySelectorAll('[data-shortcut]')) b.onclick = () => {
+  const id = b.dataset.shortcut;
+  load('config/' + id).then(async v => {
+    await copy(JSON.stringify(v), ipadTip);
+    ipadTip.textContent = '配置已复制。添加快捷指令时，在输入框里粘贴。';
+    location.href = id + '.shortcut';
+  }, e => fail(ipadTip, e));
 };
-for (const b of document.querySelectorAll('[data-ipad]')) b.onclick = () => {
-  const tip = document.querySelector('#tip');
-  load('device/ipad').then(v => copy(v[b.dataset.ipad], b, tip), e => fail(tip, e));
-};
-document.querySelector('#win-copy').onclick = e => {
+for (const b of document.querySelectorAll('[data-id]')) b.onclick = () =>
+  load('config/' + b.dataset.id).then(v => copy(JSON.stringify(v), ipadTip), e => fail(ipadTip, e));
+for (const b of document.querySelectorAll('[data-ipad]')) b.onclick = () =>
+  load('device/ipad').then(v => copy(v[b.dataset.ipad], ipadTip), e => fail(ipadTip, e));
+
+document.querySelector('#win-copy').onclick = () => {
   const tip = document.querySelector('#win-tip');
-  load('device/windows').then(v => copy(v.command, e.target, tip), err => fail(tip, err));
+  load('device/windows').then(v => copy(v.command, tip).then(ok => { if (ok) tip.textContent = '已复制，去电脑上粘贴运行。'; }), e => fail(tip, e));
 };
 document.querySelector('#android-link').onclick = () => {
   const tip = document.querySelector('#android-tip');
   load('device/android').then(v => {
     location.href = v.link;
-    tip.textContent = '如果没有自动打开应用，请先安装上面的安装包。';
+    tip.textContent = '没有自动打开应用的话，先完成第 1 步安装。';
   }, e => fail(tip, e));
 };
 </script></html>

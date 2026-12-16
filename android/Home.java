@@ -36,12 +36,12 @@ public class Home extends Activity {
     boolean configure(Intent i){
         Uri u=i==null?null:i.getData();
         if(u==null||!"easydrop".equals(u.getScheme())||!"setup".equals(u.getHost()))return false;
-        String base=u.getQueryParameter("base"),token=u.getQueryParameter("token");
+        String base=u.getQueryParameter("base"),token=u.getQueryParameter("token"),send=u.getQueryParameter("send");
         if(base==null||token==null||!base.startsWith("https://")||token.isEmpty())return false;
         base=base.replaceAll("/+$","");
         stopService(new Intent(this,Receive.class));
         Receive.BASE=base;
-        prefs.edit().putString("base",base).putString("token",token).apply();
+        prefs.edit().putString("base",base).putString("token",token).putString("send",send==null?"":send).apply();
         enable();
         Toast.makeText(this,"已连接 "+Uri.parse(base).getHost(),Toast.LENGTH_LONG).show();
         return true;
@@ -82,8 +82,9 @@ public class Home extends Activity {
                         if(cookie==null){runOnUiThread(()->{status.setText("密码不正确");v.setEnabled(true);});return;}
                         HttpURLConnection enroll=Receive.connect("/api/phone/enroll",null);
                         enroll.setRequestProperty("Cookie",cookie.split(";")[0]);enroll.setRequestMethod("POST");
-                        String token=new JSONObject(Receive.read(enroll)).getString("token");
-                        prefs.edit().putString("token",token).putString("base",base).apply();
+                        JSONObject got=new JSONObject(Receive.read(enroll));
+                        prefs.edit().putString("token",got.getString("token")).putString("send",got.optString("send",""))
+                            .putString("base",base).apply();
                         runOnUiThread(()->enable());
                     }catch(Exception e){runOnUiThread(()->{v.setEnabled(true);status.setText("连接失败，请检查服务地址和网络后重试。");});}
                 }).start();
@@ -100,7 +101,8 @@ public class Home extends Activity {
             if(!enabled){enable();return;}
             prefs.edit().putBoolean("enabled",false).apply();stopService(new Intent(this,Receive.class));render();
         });
-        line("发送文件仍可用系统分享菜单中的「发到电脑」和「发到 iPad」。",15,0xff64718a);
+        line(prefs.getString("send","").isEmpty()?"要用分享菜单发送，请在设置页重新点「一键配置」。"
+            :"发送：在任意应用里点分享，选「发到电脑」或「发到 iPad」。",15,0xff64718a);
     }
     boolean enrolled(){return prefs.contains("token")&&!prefs.getString("base","").isEmpty();}
     void enable(){

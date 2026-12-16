@@ -346,14 +346,15 @@ def test_phone_inbox(pc_client, prefix):
     assert client.get(inbox).json() == []
 
 
-@pytest.mark.parametrize("source,target", [("pc", "ipad"), ("pc", "phone"), ("ipad", "pc"), ("ipad", "phone")])
+@pytest.mark.parametrize("source,target", [("pc", "ipad"), ("pc", "phone"), ("ipad", "pc"), ("ipad", "phone"), ("phone", "pc"), ("phone", "ipad")])
 def test_native_share(pc_client, source, target):
     client, notifications = pc_client
     client.cookies.clear()
     path = f"/drop/send/{source}/{target}"
     headers = {"X-EasyDrop-Key": main.sender_key(source)}
     assert client.post(path, headers=PC).status_code == 401
-    assert client.post(path, headers={"X-EasyDrop-Key": main.sender_key("ipad" if source == "pc" else "pc")}).status_code == 401
+    for other in {"pc", "ipad", "phone"} - {source}:
+        assert client.post(path, headers={"X-EasyDrop-Key": main.sender_key(other)}).status_code == 401
     assert client.post(f"/drop/send/{source}/{source}", headers=headers).status_code == 400
     assert client.get("/drop/inbox", headers=headers).status_code == 401
     assert client.post(path, headers=headers).status_code == 400
@@ -370,7 +371,9 @@ def test_phone_receiver_and_setup(pc_client):
     assert client.get("/drop/setup/").status_code == 200
     cfg = client.get("/drop/setup/config/phone").json()
     assert cfg["url"].endswith("/send/ipad/phone")
-    token = client.post("/drop/api/phone/enroll").json()["token"]
+    enrolled = client.post("/drop/api/phone/enroll").json()
+    token = enrolled["token"]
+    assert enrolled["send"] == main.sender_key("phone")
     client.cookies.clear()
     assert client.post("/drop/api/phone/enroll").status_code == 401
     assert client.get("/drop/setup/config/phone").status_code == 401
@@ -488,6 +491,7 @@ def test_device_setup_gives_one_tap_configs_only_after_login(pc_client):
     android = client.get("/drop/setup/device/android").json()["link"]
     assert android.startswith("intent://setup?") and "scheme=easydrop;package=xyz.easydrop.receive;" in android
     assert "base=https%3A%2F%2Fexample.test%2Fdrop" in android and "token=" + main.phone_key() in android
+    assert "send=" + main.sender_key("phone") in android
     ipad = client.get("/drop/setup/device/ipad").json()
     assert ipad["server"] == "https://example.test" and ipad["token"] == "ipad-token" and ipad["subject"]
     command = client.get("/drop/setup/device/windows").json()["command"]

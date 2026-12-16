@@ -67,13 +67,18 @@ public class Receive extends Service {
     }
     void listen(){
         int delay=2;
+        boolean first=true;
         while(active){
             try{
-                current=connect(API+"pending?wait=true",token);
+                // 第一次不等待，立刻确认连通，状态马上显示「已开启」；之后用长连接等新文件
+                current=connect(API+(first?"pending":"pending?wait=true"),token);
                 if(current.getResponseCode()==401){
-                    prefs.edit().remove("token").putBoolean("enabled",false).apply();
-                    state("授权已失效，请重新登录");stopSelf();return;
+                    // 只有密钥仍是当前配置时才清除：重新配置的瞬间，旧连接拿旧密钥被拒属正常，不能删掉新配置
+                    if(token!=null&&token.equals(prefs.getString("token",null)))
+                        prefs.edit().remove("token").putBoolean("enabled",false).apply();
+                    state("授权已失效，请在设置页重新一键配置");stopSelf();return;
                 }
+                first=false;
                 JSONArray items=new JSONArray(read(current));
                 if(!active)return;
                 boolean failed=false;
