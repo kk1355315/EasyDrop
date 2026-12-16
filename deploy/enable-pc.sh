@@ -40,3 +40,4 @@ fi
 echo '电脑功能已启用。下面的令牌和密钥只填写到电脑客户端，请勿公开：'
 docker compose exec -T drop python -c 'import os; from app import main; print("服务地址：" + os.environ["PUBLIC_BASE_URL"].rstrip("/")); print("PC_PULL_TOKEN：" + os.environ["PC_PULL_TOKEN"]); print("SENDER_KEY：" + main.sender_key("pc"))'
 echo '在电脑上运行：desktop/install.ps1 -ServerUrl <服务地址> -Token <PC_PULL_TOKEN> -SenderKey <SENDER_KEY>'
+echo '也可以在设置页 https://你的域名/drop/setup/ 的「Windows 电脑」一节直接复制一键安装命令。'

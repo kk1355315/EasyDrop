@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 # 需要 JDK 17+ 和 Android SDK（build-tools + platform）。路径可用环境变量覆盖：
 #   JAVA_HOME、ANDROID_HOME（默认 %LOCALAPPDATA%\Android\Sdk）

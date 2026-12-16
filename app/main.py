@@ -38,6 +38,8 @@ DATA_DIR = Path("/data")
 FILES_DIR = DATA_DIR / "files"
 DB_PATH = DATA_DIR / "drop.sqlite3"
 STATIC_DIR = Path(__file__).parent / "static"
+# Windows 客户端源码（install.ps1 等），镜像里位于 /app/desktop，供设置页的一键安装命令下载
+DESKTOP_DIR = Path(__file__).parent.parent / "desktop"
 COOKIE_NAME = "drop_session"
 
 
@@ -565,13 +567,53 @@ def setup_config(request: Request, target: Literal["phone", "pc", "clipboard"]):
 
 
 @app.get(f"{BASE_PATH}/setup/{{package}}")
-def package_download(package: Literal["phone.shortcut", "pc.shortcut", "clipboard.shortcut", "EasyDrop.apk"]):
-    name = {"clipboard.shortcut": "接收文字.shortcut", "phone.shortcut": "发到手机.shortcut", "pc.shortcut": "发到电脑.shortcut"}.get(package, package)
+def package_download(package: Literal["phone.shortcut", "pc.shortcut", "clipboard.shortcut", "receive.shortcut", "EasyDrop.apk"]):
+    name = {"clipboard.shortcut": "接收文字.shortcut", "phone.shortcut": "发到手机.shortcut", "pc.shortcut": "发到电脑.shortcut",
+            "receive.shortcut": "接收文件新.shortcut"}.get(package, package)
     path = STATIC_DIR.parent / "packages" / package
     if not path.is_file():
         raise HTTPException(404, "安装包未发布")
     media = "application/vnd.android.package-archive" if package.endswith(".apk") else "application/octet-stream"
     return FileResponse(path, filename=name, media_type=media, headers={"Cache-Control": "no-store"})
+
+
+def public_origin() -> str:
+    parts = urllib.parse.urlsplit(PUBLIC_BASE_URL)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+@app.get(f"{BASE_PATH}/setup/device/{{device}}")
+def device_setup(request: Request, device: Literal["android", "ipad", "windows"]):
+    """设置页上各设备的一键配置。只给已登录的浏览器，内容是个人凭据。"""
+    browser_auth(request)
+    headers = {"Cache-Control": "private, no-store"}
+    if device == "android":
+        query = urllib.parse.urlencode({"base": PUBLIC_BASE_URL, "token": phone_key()})
+        fallback = urllib.parse.quote(f"{PUBLIC_BASE_URL}/setup/#android", safe="")
+        link = (f"intent://setup?{query}#Intent;scheme=easydrop;package=xyz.easydrop.receive;"
+                f"S.browser_fallback_url={fallback};end")
+        return JSONResponse({"link": link}, headers=headers)
+    if device == "ipad":
+        return JSONResponse({"server": public_origin(), "token": PULL_TOKEN,
+                             "subject": os.getenv("TRIGGER_SUBJECT", "DROP_READY"),
+                             "mail": bool(os.getenv("SMTP_HOST") and os.getenv("TRIGGER_TO"))}, headers=headers)
+    if not PC_PULL_TOKEN:
+        raise HTTPException(503, "服务器还没有启用电脑功能，请在服务器上运行 deploy/enable-pc.sh")
+    # Windows PowerShell 5.1 默认可能不启用 TLS 1.2，先打开再下载安装脚本。
+    command = ("[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; "
+               f"$s = Invoke-RestMethod '{PUBLIC_BASE_URL}/setup/client/install.ps1'; "
+               f"& ([scriptblock]::Create($s.TrimStart([char]0xFEFF))) -ServerUrl '{PUBLIC_BASE_URL}' -Token '{PC_PULL_TOKEN}' "
+               f"-SenderKey '{sender_key('pc')}'")
+    return JSONResponse({"command": command}, headers=headers)
+
+
+@app.get(f"{BASE_PATH}/setup/client/{{name}}")
+def client_file(name: Literal["install.ps1", "build-sender.ps1", "EasyDrop.cs", "receiver.py", "notifications.py", "clipboard.py"]):
+    """Windows 客户端源码，公开且不含任何配置；安装脚本从这里下载其余文件。"""
+    path = DESKTOP_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "客户端文件未打包进镜像")
+    return FileResponse(path, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
 def ipad_text_auth(request: Request):

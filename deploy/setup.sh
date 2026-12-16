@@ -67,36 +67,43 @@ if [[ ! "${DOMAIN}" =~ ^[A-Za-z0-9.-]+$ || "${DOMAIN}" != *.* ]]; then
 fi
 
 CERT_EMAIL="$(prompt_required '【必须】HTTPS 证书通知邮箱')"
-SMTP_HOST="$(prompt_required '【必须】SMTP 服务器（例：smtp.example.com）')"
-SMTP_PORT="$(prompt_default '【必须】SMTP 端口' '465')"
-if [[ ! "${SMTP_PORT}" =~ ^[0-9]+$ || "${SMTP_PORT}" -lt 1 || "${SMTP_PORT}" -gt 65535 ]]; then
-  echo "错误：SMTP 端口必须是 1 到 65535 之间的数字。"
-  exit 1
-fi
-
-echo "SMTP 加密方式："
-echo "  1) SSL/TLS（常见端口 465）"
-echo "  2) STARTTLS（常见端口 587）"
-SMTP_MODE="$(prompt_default '请选择 1 或 2' '1')"
-if [[ "${SMTP_MODE}" == "1" ]]; then
-  SMTP_SSL="true"
-elif [[ "${SMTP_MODE}" == "2" ]]; then
-  SMTP_SSL="false"
-else
-  echo "错误：SMTP 加密方式只能填写 1 或 2。"
-  exit 1
-fi
-
-SMTP_USER="$(prompt_required '【必须】SMTP 登录账号（通常是完整邮箱）')"
-read -r -s -p '【必须】SMTP 密码或授权码（输入时不会显示）: ' SMTP_PASSWORD
 echo
-if [[ -z "${SMTP_PASSWORD}" ]]; then
-  echo "错误：SMTP 密码或授权码不能为空。"
-  exit 1
+echo "iPad 自动接收需要一个能发信的邮箱（SMTP）：服务器用它给 iPad 发“有新文件”的邮件，唤醒快捷指令。"
+echo "不用 iPad 或以后再配，输入 n 跳过。"
+USE_IPAD="$(prompt_default '现在配置 iPad 发信邮箱？(y/n)' 'y')"
+SMTP_HOST=""; SMTP_PORT=""; SMTP_SSL=""; SMTP_USER=""; SMTP_PASSWORD=""; SMTP_FROM=""; TRIGGER_TO=""; TRIGGER_SUBJECT="DROP_READY"
+if [[ "${USE_IPAD}" =~ ^[Yy] ]]; then
+  SMTP_HOST="$(prompt_required '【必须】SMTP 服务器（例：smtp.example.com）')"
+  SMTP_PORT="$(prompt_default '【必须】SMTP 端口' '465')"
+  if [[ ! "${SMTP_PORT}" =~ ^[0-9]+$ || "${SMTP_PORT}" -lt 1 || "${SMTP_PORT}" -gt 65535 ]]; then
+    echo "错误：SMTP 端口必须是 1 到 65535 之间的数字。"
+    exit 1
+  fi
+
+  echo "SMTP 加密方式："
+  echo "  1) SSL/TLS（常见端口 465）"
+  echo "  2) STARTTLS（常见端口 587）"
+  SMTP_MODE="$(prompt_default '请选择 1 或 2' '1')"
+  if [[ "${SMTP_MODE}" == "1" ]]; then
+    SMTP_SSL="true"
+  elif [[ "${SMTP_MODE}" == "2" ]]; then
+    SMTP_SSL="false"
+  else
+    echo "错误：SMTP 加密方式只能填写 1 或 2。"
+    exit 1
+  fi
+
+  SMTP_USER="$(prompt_required '【必须】SMTP 登录账号（通常是完整邮箱）')"
+  read -r -s -p '【必须】SMTP 密码或授权码（输入时不会显示）: ' SMTP_PASSWORD
+  echo
+  if [[ -z "${SMTP_PASSWORD}" ]]; then
+    echo "错误：SMTP 密码或授权码不能为空。"
+    exit 1
+  fi
+  SMTP_FROM="$(prompt_default '发件人邮箱' "${SMTP_USER}")"
+  TRIGGER_TO="$(prompt_required '【必须】已登录 iPad“邮件”App 的 iCloud 邮箱')"
+  TRIGGER_SUBJECT="$(prompt_default '触发邮件主题' 'DROP_READY')"
 fi
-SMTP_FROM="$(prompt_default '发件人邮箱' "${SMTP_USER}")"
-TRIGGER_TO="$(prompt_required '【必须】已登录 iPad“邮件”App 的 iCloud 邮箱')"
-TRIGGER_SUBJECT="$(prompt_default '触发邮件主题' 'DROP_READY')"
 RETENTION_HOURS="$(prompt_default '未接收文件保留小时数' '48')"
 if [[ ! "${RETENTION_HOURS}" =~ ^[0-9]+$ || "${RETENTION_HOURS}" -lt 1 ]]; then
   echo "错误：保留小时数必须是正整数。"
@@ -147,6 +154,7 @@ fi
 LOGIN_PASSWORD="${LOGIN_PASSWORD:-$(openssl rand -hex 16)}"
 SESSION_SECRET="$(openssl rand -hex 32)"
 PULL_TOKEN="$(openssl rand -hex 24)"
+PC_PULL_TOKEN="$(openssl rand -hex 32)"
 
 echo "[2/6] 写入私有配置……"
 umask 077
@@ -156,6 +164,7 @@ umask 077
   printf 'LOGIN_PASSWORD=%s\n' "$(env_quote "${LOGIN_PASSWORD}")"
   printf 'SESSION_SECRET=%s\n' "$(env_quote "${SESSION_SECRET}")"
   printf 'PULL_TOKEN=%s\n' "$(env_quote "${PULL_TOKEN}")"
+  printf 'PC_PULL_TOKEN=%s\n' "$(env_quote "${PC_PULL_TOKEN}")"
   printf 'MAX_FILE_BYTES=%s\n' "$(env_quote '2147483648')"
   printf 'RETENTION_HOURS=%s\n' "$(env_quote "${RETENTION_HOURS}")"
   printf 'SMTP_HOST=%s\n' "$(env_quote "${SMTP_HOST}")"
@@ -171,15 +180,23 @@ chmod 600 .env
 
 echo "[3/6] 构建并启动 EasyDrop……"
 mkdir -p data
+# 安卓接收应用：从 GitHub Release 取通用安装包（不含任何服务器配置）。失败不影响其他功能。
+if [[ ! -f app/packages/EasyDrop.apk ]]; then
+  curl -fsSL --retry 2 -o app/packages/EasyDrop.apk \
+    "https://github.com/kk1355315/EasyDrop/releases/latest/download/EasyDrop.apk" \
+    || { rm -f app/packages/EasyDrop.apk; echo "提示：安卓安装包下载失败，可稍后手动放到 app/packages/EasyDrop.apk 再重新构建。"; }
+fi
 docker compose build
 docker compose run --rm --user root drop \
   sh -c 'mkdir -p /data/files && chown -R app:app /data'
 docker compose up -d
-echo "正在发送一封 SMTP 测试邮件……"
-if ! docker compose exec -T drop python -c \
-  'from app.main import send_trigger_email; send_trigger_email(1, ["EasyDrop deployment test"]); print("SMTP OK")'; then
-  echo "错误：SMTP 测试失败。请检查服务器地址、端口、加密方式、账号和授权码。"
-  exit 1
+if [[ -n "${SMTP_HOST}" ]]; then
+  echo "正在发送一封 SMTP 测试邮件……"
+  if ! docker compose exec -T drop python -c \
+    'from app.main import send_trigger_email; send_trigger_email(1, ["EasyDrop deployment test"]); print("SMTP OK")'; then
+    echo "错误：SMTP 测试失败。请检查服务器地址、端口、加密方式、账号和授权码。"
+    exit 1
+  fi
 fi
 
 echo "[4/6] 配置 Nginx……"
@@ -238,10 +255,11 @@ docker compose ps
 
 echo
 echo "========== 部署完成 =========="
-echo "PWA 地址：https://${DOMAIN}/drop/"
-echo "PWA 登录密码：${LOGIN_PASSWORD}"
-echo "iPad 快捷指令服务器地址：https://${DOMAIN}"
-echo "iPad PULL_TOKEN：${PULL_TOKEN}"
 echo
-echo "请立即把上面两项密码保存到安全位置。"
+echo "在每台设备上打开下面的网址，用登录密码登录，按页面上对应设备的一节点几下按钮即可："
+echo
+echo "    https://${DOMAIN}/drop/setup/"
+echo "    登录密码：${LOGIN_PASSWORD}"
+echo
+echo "请把登录密码保存到密码管理器。其他令牌和密钥都在设置页里，不用另外记。"
 echo "查看日志：cd ${PROJECT_DIR} && sudo docker compose logs -f"

@@ -45,7 +45,9 @@ class Receiver:
     def __init__(self, config: dict, state_dir: Path, opener=None, notifier=None, clipboard=None, image_clipboard=None):
         url = str(config["server_url"]).rstrip("/")
         parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        # 本机地址允许 http，只用于本地测试服务器；其他一律要求 https
+        local = parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+        if (parsed.scheme != "https" and not local) or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("server_url 必须是完整 HTTPS 服务地址，包含 /drop")
         self.api = url + "/api/pc"
         self.token = config["token"]

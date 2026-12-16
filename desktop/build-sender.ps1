@@ -1,4 +1,4 @@
-# 编译 EasyDrop.exe（悬浮球 + 右键发送）。只用 Windows 自带的 .NET Framework csc，无需安装 SDK。
+﻿# 编译 EasyDrop.exe（悬浮球 + 右键发送）。只用 Windows 自带的 .NET Framework csc，无需安装 SDK。
 $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 New-Item -ItemType Directory -Force $out | Out-Null

@@ -481,3 +481,48 @@ def test_locked_desktop_retries_saved_image_without_redownload(pc_client, tmp_pa
     assert receiver.run_once() and not receiver.images_copied
     assert len(copies) == 1 and copies[0][0].read_bytes() == b"jpg"
     receiver.journal.close()
+
+
+def test_device_setup_gives_one_tap_configs_only_after_login(pc_client):
+    client, _ = pc_client
+    android = client.get("/drop/setup/device/android").json()["link"]
+    assert android.startswith("intent://setup?") and "scheme=easydrop;package=xyz.easydrop.receive;" in android
+    assert "base=https%3A%2F%2Fexample.test%2Fdrop" in android and "token=" + main.phone_key() in android
+    ipad = client.get("/drop/setup/device/ipad").json()
+    assert ipad["server"] == "https://example.test" and ipad["token"] == "ipad-token" and ipad["subject"]
+    command = client.get("/drop/setup/device/windows").json()["command"]
+    assert "Tls12" in command and "https://example.test/drop/setup/client/install.ps1" in command
+    assert "-Token 'pc-token'" in command and f"-SenderKey '{main.sender_key('pc')}'" in command
+    client.cookies.clear()
+    for device in ("android", "ipad", "windows"):
+        assert client.get(f"/drop/setup/device/{device}").status_code == 401
+
+
+def test_windows_setup_needs_pc_token(pc_client, monkeypatch):
+    client, _ = pc_client
+    monkeypatch.setattr(main, "PC_PULL_TOKEN", "")
+    response = client.get("/drop/setup/device/windows")
+    assert response.status_code == 503 and "enable-pc.sh" in response.json()["detail"]
+
+
+def test_windows_client_sources_are_public_and_complete(pc_client):
+    client, _ = pc_client
+    client.cookies.clear()
+    script = client.get("/drop/setup/client/install.ps1")
+    assert script.status_code == 200 and script.headers["content-type"].startswith("text/plain")
+    # Windows PowerShell 5.1 把无 BOM 的脚本按本地代码页（GBK）读，中文会吞掉换行，必须带 BOM
+    for name in ("install.ps1", "build-sender.ps1"):
+        assert client.get(f"/drop/setup/client/{name}").content.startswith(b"\xef\xbb\xbf")
+    # install.ps1 下载的每个文件都必须能从服务器取到
+    for name in ("build-sender.ps1", "EasyDrop.cs", "receiver.py", "notifications.py", "clipboard.py"):
+        assert f"'{name}'" in script.text
+        assert client.get(f"/drop/setup/client/{name}").status_code == 200
+    assert client.get("/drop/setup/client/receiver.json").status_code == 422
+    assert client.get("/drop/setup/client/..%2F.env").status_code in (404, 422)
+
+
+def test_receiver_allows_http_only_for_loopback(tmp_path):
+    base = {"token": "t", "destination": str(tmp_path / "in")}
+    Receiver({**base, "server_url": "http://127.0.0.1:18832/drop"}, tmp_path)
+    with pytest.raises(ValueError):
+        Receiver({**base, "server_url": "http://example.test/drop"}, tmp_path)

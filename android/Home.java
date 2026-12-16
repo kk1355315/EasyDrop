@@ -28,7 +28,23 @@ public class Home extends Activity {
     public void onCreate(Bundle b){
         super.onCreate(b);prefs=getSharedPreferences("drop",0);Receive.BASE=prefs.getString("base","");
         ScrollView sc=new ScrollView(this);layout=new LinearLayout(this);layout.setOrientation(1);
-        layout.setPadding(dp(24),dp(40),dp(24),dp(24));sc.addView(layout);setContentView(sc);render();
+        layout.setPadding(dp(24),dp(40),dp(24),dp(24));sc.addView(layout);setContentView(sc);
+        if(!configure(getIntent()))render();
+    }
+    protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);configure(i);}
+    // 设置页「一键配置」传来的服务地址和接收密钥：直接保存并开启接收，不用输入
+    boolean configure(Intent i){
+        Uri u=i==null?null:i.getData();
+        if(u==null||!"easydrop".equals(u.getScheme())||!"setup".equals(u.getHost()))return false;
+        String base=u.getQueryParameter("base"),token=u.getQueryParameter("token");
+        if(base==null||token==null||!base.startsWith("https://")||token.isEmpty())return false;
+        base=base.replaceAll("/+$","");
+        stopService(new Intent(this,Receive.class));
+        Receive.BASE=base;
+        prefs.edit().putString("base",base).putString("token",token).apply();
+        enable();
+        Toast.makeText(this,"已连接 "+Uri.parse(base).getHost(),Toast.LENGTH_LONG).show();
+        return true;
     }
     final SharedPreferences.OnSharedPreferenceChangeListener listener=(p,k)->{
         if("status".equals(k)&&status!=null)status.setText(p.getString(k,""));
