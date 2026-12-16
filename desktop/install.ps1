@@ -47,8 +47,12 @@ function Stop-EasyDrop {
     # 计划任务是全机共享的：只清理属于当前用户的旧任务，不碰同一台电脑上其他用户的
     $old = Get-ScheduledTask -TaskName $legacyTask -ErrorAction SilentlyContinue
     if ($old -and ($old.Principal.UserId -replace '^.*\\', '') -eq $env:USERNAME) {
-        Stop-ScheduledTask -TaskName $legacyTask
-        Unregister-ScheduledTask -TaskName $legacyTask -Confirm:$false
+        try {
+            Stop-ScheduledTask -TaskName $legacyTask
+            Unregister-ScheduledTask -TaskName $legacyTask -Confirm:$false
+        } catch {
+            Write-Warning "旧版计划任务 $legacyTask 没能删除（$($_.Exception.Message)），不影响使用，可在「任务计划程序」里手动删除。"
+        }
     }
     # 结束是异步的，等旧接收程序释放锁文件
     $script = Join-Path $installDir 'receiver.py'
@@ -126,13 +130,11 @@ if ($Uninstall) {
 
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 # 凭据只留在当前用户目录里，只有本人和 SYSTEM 能读。
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$acl = New-Object Security.AccessControl.DirectorySecurity
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($account in @($identity, 'NT AUTHORITY\SYSTEM')) {
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($account, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-}
-Set-Acl -Path $installDir -AclObject $acl
+# 用 icacls 而不是 Set-Acl：5.1 的 Set-Acl 会连审计设置（SACL）一起写，普通权限下报缺少 SeSecurityPrivilege。
+# 用 SID 指定账户，不受系统语言影响；S-1-5-18 是 SYSTEM。
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& icacls.exe $installDir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "设置 $installDir 的访问权限失败（icacls 返回 $LASTEXITCODE）" }
 
 # ---------- 配置 ----------
 $receiverConfig = Join-Path $installDir 'receiver.json'
