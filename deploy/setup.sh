@@ -187,8 +187,12 @@ if [[ ! -f app/packages/EasyDrop.apk ]]; then
     || { rm -f app/packages/EasyDrop.apk; echo "提示：安卓安装包下载失败，可稍后手动放到 app/packages/EasyDrop.apk 再重新构建。"; }
 fi
 docker compose build
-docker compose run --rm --user root drop \
-  sh -c 'mkdir -p /data/files && chown -R app:app /data'
+# 容器去掉了全部特权（cap_drop: ALL），容器里的 root 也改不了属主，
+# 所以先问出容器内 app 用户的 UID/GID，在宿主机上设置数据目录的属主。
+APP_UID="$(docker compose run --rm --no-deps -T drop id -u)"
+APP_GID="$(docker compose run --rm --no-deps -T drop id -g)"
+mkdir -p data/files
+chown -R "${APP_UID}:${APP_GID}" data
 docker compose up -d
 if [[ -n "${SMTP_HOST}" ]]; then
   echo "正在发送一封 SMTP 测试邮件……"

@@ -135,9 +135,9 @@ sudo docker compose restart                    # 重启
 已有 Docker 和 Nginx 时：复制 [.env.example](.env.example) 为 `.env`，填写所有标有 `【必须修改】` 的项（含 `PC_PULL_TOKEN`），按 [Nginx 示例](deploy/nginx-location.conf.example) 添加反向代理，然后：
 
 ```bash
-mkdir -p data
 docker compose build
-docker compose run --rm --user root drop sh -c 'mkdir -p /data/files && chown -R app:app /data'
+mkdir -p data/files
+sudo chown -R "$(docker compose run --rm --no-deps -T drop id -u):$(docker compose run --rm --no-deps -T drop id -g)" data
 docker compose up -d
 ```
 
