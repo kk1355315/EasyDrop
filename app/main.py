@@ -654,14 +654,19 @@ def file_response(row: sqlite3.Row):
     if not path.is_file():
         raise HTTPException(status_code=404, detail="file missing")
     encoded = urllib.parse.quote(row["original_name"])
+    # Cloudflare 会改写 HTML（如混淆邮箱地址），接收端校验哈希就会失败并无限重下；
+    # 网页类文件按二进制下发，并用 no-transform 禁止中间代理改动内容
+    mime = row["mime"]
+    if "html" in mime.lower():
+        mime = "application/octet-stream"
     return FileResponse(
         path,
-        media_type=row["mime"],
+        media_type=mime,
         filename=row["original_name"],
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
+            "Cache-Control": "private, no-store, no-transform",
         },
     )
 

@@ -638,3 +638,21 @@ def test_chunk_auth_and_source_isolation(pc_client):
     assert len(list(main.FILES_DIR.glob("*.part"))) == 2
     client.cookies.clear()
     assert client.post("/drop/send/web" + suffix, content=b"web").status_code == 401
+
+
+@pytest.mark.parametrize("target,prefix", [("ipad", "/drop/api"), ("pc", "/drop/api/pc"), ("phone", "/drop/api/phone")])
+def test_downloads_cannot_be_rewritten_by_proxies(pc_client, target, prefix):
+    # Cloudflare 会改写 text/html（混淆邮箱），接收端哈希校验会一直失败
+    client, _ = pc_client
+    token = {"ipad": IPAD, "pc": PC, "phone": {"Authorization": f"Bearer {main.phone_key()}"}}[target]
+    for name, mime, expected in [("页面.html", "text/html", "application/octet-stream"),
+                                 ("a.xhtml", "application/xhtml+xml", "application/octet-stream"),
+                                 ("photo.jpg", "image/jpeg", "image/jpeg")]:
+        body = b"<p>someone@example.test</p>"
+        assert client.post("/drop/upload", data={"target": target}, files={"files": (name, body, mime)}).status_code == 200
+        item = client.get(f"{prefix}/pending", headers=token).json()[-1]
+        response = client.get(f"{prefix}/file/{item['id']}", headers=token)
+        assert response.content == body
+        assert response.headers["content-type"] == expected
+        assert "no-transform" in response.headers["cache-control"]
+        assert client.post(f"{prefix}/ack/{item['id']}", headers=token).status_code == 200
