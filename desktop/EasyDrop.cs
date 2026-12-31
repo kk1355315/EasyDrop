@@ -17,6 +17,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -705,7 +706,8 @@ static class Uploader {
         if (baseUri.Scheme != "https" && !local) throw new Exception("服务器地址必须是 https");
         var uri = new Uri(baseUri + "/send/pc/" + target);
 
-        string boundary = "----EasyDrop" + Guid.NewGuid().ToString("N");
+        string id = Guid.NewGuid().ToString();
+        string boundary = "----EasyDrop" + id;
         var heads = new List<byte[]>();
         long total = 0;
         foreach (var it in items) {
@@ -720,53 +722,106 @@ static class Uploader {
         byte[] tail = Encoding.ASCII.GetBytes("--" + boundary + "--\r\n");
         total += tail.Length;
 
-        var req = (HttpWebRequest)WebRequest.Create(uri);
-        req.Method = "POST";
-        req.AllowAutoRedirect = false;
-        req.AllowWriteStreamBuffering = false;
-        req.ContentLength = total;
-        req.ContentType = "multipart/form-data; boundary=" + boundary;
-        req.UserAgent = "EasyDrop-PC/2";
-        req.Headers["X-EasyDrop-Key"] = conf[1].Trim();
-        req.Timeout = 1800000;
-        req.ReadWriteTimeout = 300000;
-        long sent = 0;
-        using (var output = req.GetRequestStream()) {
+        var pending = new List<Task<byte[]>>();
+        const int block = 4 * 1024 * 1024;
+        byte[] buffer = new byte[(int)Math.Min(total, block)];
+        int used = 0;
+        long queued = 0, confirmed = 0;
+        string chunks = uri + "/chunks/" + id + "?parallel=true&offset=";
+        string key = conf[1].Trim();
+        ServicePointManager.FindServicePoint(uri).ConnectionLimit = 4;
+        Func<byte[]> take = () => {
+            int index = Task.WaitAny(pending.ToArray());
+            var task = pending[index];
+            pending.RemoveAt(index);
+            byte[] done = task.GetAwaiter().GetResult();
+            confirmed += done.Length;
+            if (progress != null) progress(Math.Min(confirmed, total - 1), total);
+            return done;
+        };
+        Action flush = () => {
+            byte[] part = buffer;
+            int length = used;
+            string url = chunks + queued;
+            pending.Add(Task.Run(() => {
+                Post(url, key, part, length, null);
+                return part;
+            }));
+            queued += length;
+            used = 0;
+            buffer = pending.Count == 4 ? take() : new byte[block];
+        };
+        Action<byte[], int> write = (bytes, length) => {
+            int start = 0;
+            while (start < length) {
+                if (used == buffer.Length) flush();
+                int n = Math.Min(length - start, buffer.Length - used);
+                Buffer.BlockCopy(bytes, start, buffer, used, n);
+                start += n;
+                used += n;
+            }
+        };
+        try {
             byte[] buf = new byte[256 * 1024];
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
-                output.Write(heads[i], 0, heads[i].Length); sent += heads[i].Length;
-                Stream src = it.Text != null ? (Stream)new MemoryStream(Encoding.UTF8.GetBytes(it.Text))
+                write(heads[i], heads[i].Length);
+                using (Stream src = it.Text != null ? (Stream)new MemoryStream(Encoding.UTF8.GetBytes(it.Text))
                            : it.Data != null ? (Stream)new MemoryStream(it.Data)
-                           : new FileStream(it.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using (src) {
+                           : new FileStream(it.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                     int n;
-                    while ((n = src.Read(buf, 0, buf.Length)) > 0) {
-                        output.Write(buf, 0, n); sent += n;
-                        if (progress != null) progress(sent, total);
-                    }
+                    while ((n = src.Read(buf, 0, buf.Length)) > 0) write(buf, n);
                 }
-                output.Write(new byte[] { 13, 10 }, 0, 2); sent += 2;
+                write(new byte[] { 13, 10 }, 2);
             }
-            output.Write(tail, 0, tail.Length);
-        }
-        try {
-            using (var res = (HttpWebResponse)req.GetResponse()) {
-                if (res.StatusCode != HttpStatusCode.OK) throw new Exception("服务器返回 " + (int)res.StatusCode);
+            write(tail, tail.Length);
+            if (queued + used != total) throw new IOException("文件大小已变化，请重新发送");
+            if (queued == 0) {
+                Post(uri.ToString(), key, buffer, used, boundary);
+            } else {
+                if (used > 0) flush();
+                while (pending.Count > 0) take();
+                Post(chunks + total + "&count=" + items.Count, key, buffer, 0, null);
             }
-        } catch (WebException ex) {
-            var res = ex.Response as HttpWebResponse;
-            if (res == null) throw new Exception("网络错误：" + ex.Message);
-            int code = (int)res.StatusCode;
-            string detail = "";
-            try { using (var r = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) detail = r.ReadToEnd(); } catch { }
-            if (code == 401) throw new Exception("发送密钥无效，请重新安装 EasyDrop");
-            if (code == 413) throw new Exception("文件太大");
-            if (code == 404) throw new Exception("服务器还不支持电脑直发（服务端需要更新）");
-            if (code == 503) throw new Exception("服务器暂时不可用：" + detail);
-            throw new Exception("服务器返回 " + code + (detail.Length > 0 && detail.Length < 200 ? "：" + detail : ""));
+        } finally {
+            // Observe outstanding requests on failure. No commit is sent in that case.
+            foreach (var task in pending) {
+                try { task.Wait(); } catch (AggregateException) { }
+            }
         }
         if (progress != null) progress(total, total);
     }
-}
 
+    static void Post(string url, string key, byte[] data, int length, string boundary) {
+        for (int attempt = 0; ; attempt++) {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.AllowAutoRedirect = false;
+            req.AllowWriteStreamBuffering = false;
+            req.ContentLength = length;
+            req.ContentType = boundary == null ? "application/octet-stream" : "multipart/form-data; boundary=" + boundary;
+            req.UserAgent = "EasyDrop-PC/3";
+            req.Headers["X-EasyDrop-Key"] = key;
+            req.Timeout = req.ReadWriteTimeout = 120000;
+            try {
+                if (length > 0) using (var output = req.GetRequestStream()) output.Write(data, 0, length);
+                using (var res = (HttpWebResponse)req.GetResponse()) {
+                    if (res.StatusCode != HttpStatusCode.OK) throw new Exception("服务器返回 " + (int)res.StatusCode);
+                    return;
+                }
+            } catch (WebException ex) {
+                using (var res = ex.Response as HttpWebResponse) {
+                    int code = res == null ? 0 : (int)res.StatusCode;
+                    if (code == 401) throw new Exception("发送密钥无效，请重新安装 EasyDrop");
+                    if (code == 413) throw new Exception("文件太大");
+                    if (code == 404) throw new Exception("服务器需要更新");
+                    if (boundary != null || attempt == 3 || (code > 0 && code < 500 && code != 408 && code != 429))
+                        throw new Exception(code == 0 ? "网络错误：" + ex.Message : "服务器返回 " + code);
+                }
+            } catch (IOException) {
+                if (boundary != null || attempt == 3) throw;
+            }
+            Thread.Sleep(1000 << attempt);
+        }
+    }
+}

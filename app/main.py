@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import hmac
 import io
@@ -17,11 +19,13 @@ from contextlib import asynccontextmanager
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 
 BASE_PATH = os.getenv("BASE_PATH", "/drop").rstrip("/")
@@ -80,6 +84,7 @@ def init_db() -> None:
             )
             """
         )
+        connection.execute("CREATE TABLE IF NOT EXISTS completed_uploads (batch TEXT PRIMARY KEY, created_at INTEGER NOT NULL)")
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
         if "kind" not in columns:
             connection.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'")
@@ -145,7 +150,14 @@ def safe_name(name: str | None) -> str:
 
 def cleanup_expired() -> None:
     cutoff = int(time.time()) - RETENTION_HOURS * 3600
+    for part in FILES_DIR.glob("*.part"):
+        try:
+            if part.stat().st_mtime < cutoff:
+                part.unlink()
+        except FileNotFoundError:
+            pass
     with db() as connection:
+        connection.execute("DELETE FROM completed_uploads WHERE created_at < ?", (cutoff,))
         rows = connection.execute(
             "SELECT id, stored_name FROM files WHERE created_at < ? OR acknowledged_at IS NOT NULL", (cutoff,)
         ).fetchall()
@@ -297,7 +309,8 @@ def logout() -> RedirectResponse:
     return response
 
 
-async def store_files(files: list[UploadFile], target: str = "ipad", *, kind: str = "file") -> list[dict]:
+async def store_files(files: list[UploadFile], target: str = "ipad", *, kind: str = "file",
+                      batch: str | None = None, expected_sha256: str | None = None) -> list[dict]:
     if not files:
         raise HTTPException(status_code=400, detail="没有收到文件")
     results: list[dict] = []
@@ -319,6 +332,8 @@ async def store_files(files: list[UploadFile], target: str = "ipad", *, kind: st
                         raise HTTPException(status_code=413, detail=f"{original_name} 超过大小限制")
                     digest.update(chunk)
                     output.write(chunk)
+            if expected_sha256 is not None and digest.hexdigest() != expected_sha256:
+                raise HTTPException(409, "文件校验失败，请重试")
             mime = upload.content_type
             if not mime or mime == "application/octet-stream":
                 mime = mimetypes.guess_type(original_name)[0] or "application/octet-stream"
@@ -326,6 +341,8 @@ async def store_files(files: list[UploadFile], target: str = "ipad", *, kind: st
             db_rows.append((item_id, original_name, stored_name, mime, size, digest.hexdigest(), now, target, kind))
             results.append({"id": item_id, "name": original_name, "mime": mime, "size": size})
         with db() as connection:
+            if batch:
+                connection.execute("INSERT INTO completed_uploads VALUES (?, ?)", (batch, int(time.time())))
             connection.executemany(
                 "INSERT INTO files (id, original_name, stored_name, mime, size, sha256, created_at, target, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 db_rows,
@@ -390,15 +407,187 @@ def sender_key(source: str) -> str:
     return hmac.new(SESSION_SECRET.encode(), f"send-only:v1:{source}".encode(), hashlib.sha256).hexdigest()
 
 
-@app.post(f"{BASE_PATH}/send/{{source}}/{{target}}")
-async def native_upload(request: Request, background_tasks: BackgroundTasks,
-                        source: Literal["pc", "ipad", "phone"], target: Literal["ipad", "pc", "phone"]):
+def authorize_sender(request: Request, source: str, target: str) -> None:
     supplied = request.headers.get("X-EasyDrop-Key", "")
     if not hmac.compare_digest(supplied.encode(), sender_key(source).encode()):
         raise HTTPException(401, "invalid sender key")
     if source == target:
         raise HTTPException(400, "请选择其他设备")
+
+
+CHUNK_BYTES = 8 * 1024**2
+PARALLEL_BYTES = 4 * 1024**2
+# Serialize retries for a batch, including a retry while the first commit is still running.
+_upload_locks = [asyncio.Lock() for _ in range(64)]
+
+
+async def staged_body(parts: list[Path]):
+    for path in parts:
+        with path.open("rb") as stream:
+            while data := stream.read(256 * 1024):
+                yield data
+
+
+def save_parallel_part(path: Path, data: bytearray) -> None:
+    # Publish only complete writes. An interrupted write can be replaced by a retry.
+    if path.exists():
+        if path.read_bytes() != data:
+            raise HTTPException(409, "分块内容不一致")
+        return
+    temp = path.with_suffix(".tmp.part")
+    temp.write_bytes(data)
+    temp.replace(path)
+
+
+def parallel_parts(batch: str, total: int) -> list[Path]:
+    parts = sorted(FILES_DIR.glob(f"{batch}-" + "[0-9]" * 16 + ".part"))
+    if len(parts) != (total + PARALLEL_BYTES - 1) // PARALLEL_BYTES:
+        raise HTTPException(409, "分块数量不一致")
+    for i, part in enumerate(parts):
+        start = i * PARALLEL_BYTES
+        if part.name != f"{batch}-{start:016d}.part" or part.stat().st_size != min(PARALLEL_BYTES, total - start):
+            raise HTTPException(409, "分块缺失或长度不一致")
+    return parts
+
+
+@app.post(f"{BASE_PATH}/send/{{source}}/{{target}}/chunks/{{upload_id}}")
+@app.post(f"{PC_BASE_PATH}/send/{{source}}/{{target}}/chunks/{{upload_id}}")
+async def upload_chunk(request: Request, background_tasks: BackgroundTasks,
+                       source: Literal["phone", "ipad", "pc", "web"], target: Literal["ipad", "pc", "phone"],
+                       upload_id: UUID, offset: int, count: int = 0, parallel: bool = False):
+    if source == "web":
+        browser_auth(request)
+    else:
+        authorize_sender(request, source, target)
+    check_target(target)
+    if offset < 0 or not 0 <= count <= 1000:
+        raise HTTPException(400, "分块参数错误")
+    batch = f"{target}-{upload_id}"
+    if source != "phone":
+        batch = f"{source}-{batch}"
+    if parallel:
+        batch += "-parallel"
+    path = FILES_DIR / f"{batch}.part"
+    data = bytearray()
+    async for block in request.stream():
+        if len(data) + len(block) > (PARALLEL_BYTES if parallel else CHUNK_BYTES):
+            raise HTTPException(413, "分块过大")
+        data.extend(block)
+    async with _upload_locks[upload_id.int % len(_upload_locks)]:
+        with db() as connection:
+            if connection.execute("SELECT 1 FROM completed_uploads WHERE batch = ?", (batch,)).fetchone():
+                return {"ok": True}
+        size = path.stat().st_size if path.exists() else 0
+        if not count:
+            if not data or (not parallel and offset > size):
+                raise HTTPException(409, "分块位置错误")
+            if offset + len(data) > MAX_FILE_BYTES * 1000 + 8 * 1024**2:
+                raise HTTPException(413, "上传过大")
+            if parallel:
+                if offset % PARALLEL_BYTES:
+                    raise HTTPException(400, "分块位置错误")
+                save_parallel_part(FILES_DIR / f"{batch}-{offset:016d}.part", data)
+                return {"ok": True}
+            with path.open("a+b") as stream:
+                stream.seek(offset)
+                overlap = stream.read(len(data))
+                if not data.startswith(overlap):
+                    raise HTTPException(409, "分块内容不一致")
+                stream.write(data[len(overlap):])
+            return {"ok": True}
+        if data or offset <= 0 or (not parallel and offset != size):
+            raise HTTPException(409, "上传不完整")
+        boundary = "----EasyDrop" + str(upload_id)
+        ending = ("--" + boundary + "--\r\n").encode()
+        parts = parallel_parts(batch, offset) if parallel else [path]
+        # The closing multipart delimiter can straddle two blocks.
+        tail = b""
+        for part in reversed(parts):
+            with part.open("rb") as stream:
+                stream.seek(max(0, part.stat().st_size - (len(ending) - len(tail))))
+                tail = stream.read() + tail
+            if len(tail) >= len(ending):
+                break
+        if tail != ending:
+            raise HTTPException(400, "缺少上传结束标记")
+        headers = Headers({"content-type": "multipart/form-data; boundary=" + boundary})
+        try:
+            form = await MultiPartParser(headers, staged_body(parts), max_fields=0).parse()
+        except MultiPartException as exc:
+            raise HTTPException(400, "上传格式错误") from exc
+        try:
+            files = [value for _, value in form.multi_items() if isinstance(value, StarletteUploadFile)]
+            if len(files) != count:
+                raise HTTPException(409, "文件数量不一致")
+            stored = await store_files(files, target, batch=batch)
+        finally:
+            await form.close()
+        for part in parts:
+            part.unlink(missing_ok=True)
+        if target == "phone":
+            app.state.phone_ready.set()
+        if target == "ipad":
+            background_tasks.add_task(send_trigger_email, count, [item["name"] for item in stored])
+        return {"ok": True}
+
+
+async def shortcut_part(form, target: str):
+    """Shortcuts sends Base64 text in order. Only publish after verifying the original file hash."""
+    check_target(target)
+    if form.get("operation") == "begin":
+        return {"batch": str(uuid4())}
+    try:
+        upload_id = UUID(str(form["batch"]))
+    except (ValueError, KeyError):
+        raise HTTPException(400, "无效的上传编号")
+    batch = f"shortcut-{target}-{upload_id}"
+    path = FILES_DIR / f"{batch}.part"
+    async with _upload_locks[upload_id.int % len(_upload_locks)]:
+        with db() as connection:
+            if connection.execute("SELECT 1 FROM completed_uploads WHERE batch = ?", (batch,)).fetchone():
+                return {"ok": True}
+        if form.get("operation") == "part":
+            try:
+                index = int(str(form["index"]))
+                encoded = str(form["piece"])
+                if not 0 < len(encoded) <= PARALLEL_BYTES or index < 1:
+                    raise ValueError()
+                raw = base64.b64decode(encoded, validate=True)
+            except (ValueError, KeyError, binascii.Error):
+                raise HTTPException(400, "无效的快捷指令分块")
+            start = (index - 1) * (PARALLEL_BYTES // 4 * 3)
+            if start + len(raw) > MAX_FILE_BYTES:
+                raise HTTPException(413, "文件超过大小限制")
+            with path.open("a+b") as output:
+                if start > output.tell():
+                    raise HTTPException(409, "缺少前面的分块")
+                output.seek(start)
+                overlap = output.read(len(raw))
+                if not raw.startswith(overlap):
+                    raise HTTPException(409, "分块内容不一致")
+                output.write(raw[len(overlap):])
+            return {"ok": True}
+        if form.get("operation") != "finish" or not path.exists():
+            raise HTTPException(409, "文件未上传")
+        name = safe_name(str(form.get("name") or "file"))
+        ext = str(form.get("extension") or "").strip(". ")
+        if ext.isalnum() and not name.lower().endswith("." + ext.lower()):
+            name += "." + ext
+        upload = UploadFile(filename=name, file=path.open("rb"))
+        await store_files([upload], target, batch=batch, expected_sha256=str(form.get("sha256", "")).strip().lower())
+        path.unlink(missing_ok=True)
+        if target == "phone":
+            app.state.phone_ready.set()
+        return {"ok": True}
+
+
+@app.post(f"{BASE_PATH}/send/{{source}}/{{target}}")
+async def native_upload(request: Request, background_tasks: BackgroundTasks,
+                        source: Literal["pc", "ipad", "phone"], target: Literal["ipad", "pc", "phone"]):
+    authorize_sender(request, source, target)
     async with request.form(max_part_size=MAX_FILE_BYTES) as form:
+        if source == "ipad" and "operation" in form:
+            return await shortcut_part(form, target)
         files = [v for _, v in form.multi_items() if isinstance(v, StarletteUploadFile)]
         kind = "file" if files else "text"
         if not files and isinstance(form.get("text"), str) and form["text"]:

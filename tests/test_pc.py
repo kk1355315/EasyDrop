@@ -542,3 +542,99 @@ def test_ipad_shortcut_downloads_keep_chinese_names_and_are_not_sniffed(pc_clien
         assert f'filename="{package}"' in disposition
         assert "filename*=UTF-8''" + quote(name + ".shortcut") in disposition
         assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_phone_chunks_retry_and_commit(pc_client):
+    client, notifications = pc_client
+    batch = "d78167ff-37c9-4ed8-ae03-e5afd82a243d"
+    path = "/drop/send/phone/ipad/chunks/" + batch
+    headers = {"X-EasyDrop-Key": main.sender_key("phone")}
+    boundary = "------EasyDrop" + batch
+    body = (f'{boundary}\r\nContent-Disposition: form-data; name="files"; filename="照片.jpg"\r\n'
+            f'Content-Type: image/jpeg\r\n\r\nhello\r\n{boundary}--\r\n').encode()
+
+    def post(offset, data=b"", count=0):
+        return client.post(path, headers=headers, params={"offset": offset, "count": count}, content=data)
+
+    assert client.post(path + "?offset=0", content=body).status_code == 401
+    assert post(1, body).status_code == 409
+    assert post(0, body[:20]).status_code == 200
+    assert post(0, body[:20]).status_code == 200
+    assert post(0, b"other").status_code == 409
+    assert post(20, count=1).status_code == 400
+    assert post(20, body[20:]).status_code == 200
+    assert post(len(body), count=2).status_code == 409
+    assert not client.get("/drop/api/pending", headers=IPAD).json()
+    for _ in range(2):
+        assert post(len(body), count=1).status_code == 200
+    assert notifications == [(1, ["照片.jpg"])]
+    item, = client.get("/drop/api/pending", headers=IPAD).json()
+    assert client.get(item["download_url"], headers=IPAD).content == b"hello"
+    assert not list(main.FILES_DIR.glob("*.part"))
+
+
+def test_parallel_phone_parts_out_of_order(pc_client, monkeypatch):
+    client, _ = pc_client
+    batch = "18db87d3-db4a-4321-bbd8-590214886e47"
+    path = "/drop/send/phone/pc/chunks/" + batch
+    boundary = "------EasyDrop" + batch
+    body = (f'{boundary}\r\nContent-Disposition: form-data; name="files"; filename="a.jpg"\r\n'
+            f'Content-Type: image/jpeg\r\n\r\nphoto\r\n{boundary}--\r\n').encode()
+    split = len(body) - 3
+    monkeypatch.setattr(main, "PARALLEL_BYTES", split)
+
+    def post(offset, data=b"", count=0):
+        return client.post(path, headers={"X-EasyDrop-Key": main.sender_key("phone")},
+                           params={"parallel": True, "offset": offset, "count": count}, content=data)
+
+    assert post(split, body[split:]).status_code == 200
+    assert post(len(body), count=1).status_code == 409
+    assert post(1, b"x").status_code == 400
+    assert post(0, body).status_code == 413
+    assert post(0, body[:split]).status_code == 200
+    assert post(0, b"conflict").status_code == 409
+    assert post(0, body[:split]).status_code == 200
+    assert post(len(body), count=1).status_code == 200
+    assert post(len(body), count=1).status_code == 200
+    item, = client.get("/drop/api/pc/pending", headers=PC).json()
+    assert client.get(item["download_url"], headers=PC).content == b"photo"
+    assert not list(main.FILES_DIR.glob("*.part"))
+
+
+def test_ipad_share_chunks_verify_before_delivery(pc_client, monkeypatch):
+    import base64
+    import hashlib
+    client, _ = pc_client
+    monkeypatch.setattr(main, "PARALLEL_BYTES", 8)
+    url = "/drop/send/ipad/pc"
+
+    def send(**fields):
+        return client.post(url, headers={"X-EasyDrop-Key": main.sender_key("ipad")},
+                           files={k: (None, str(v)) for k, v in fields.items()})
+
+    batch = send(operation="begin").json()["batch"]
+    data = b"\xff\x00\x01\x82\xfe\xaa\x11"
+    parts = [base64.b64encode(data[:6]).decode(), base64.b64encode(data[6:]).decode()]
+    assert send(operation="part", batch=batch, piece=parts[1], index=2).status_code == 409
+    for i in [1, 1, 2]:
+        assert send(operation="part", batch=batch, piece=parts[i-1], index=i).status_code == 200
+    assert send(operation="finish", batch=batch, sha256="incorrect").status_code == 409
+    assert client.get("/drop/api/pc/pending", headers=PC).json() == []
+    for _ in range(2):
+        assert send(operation="finish", batch=batch, sha256=hashlib.sha256(data).hexdigest(),
+                    name="测试", extension="mov").status_code == 200
+    item, = client.get("/drop/api/pc/pending", headers=PC).json()
+    assert item["name"] == "测试.mov"
+    assert client.get(item["download_url"], headers=PC).content == data
+
+
+def test_chunk_auth_and_source_isolation(pc_client):
+    client, _ = pc_client
+    suffix = "/phone/chunks/46b13870-7631-424d-8013-9398e9ed3bc4?offset=0&parallel=true"
+    url = "/drop/send/pc" + suffix
+    assert client.post(url, content=b"pc").status_code == 401
+    assert client.post(url, content=b"pc", headers={"X-EasyDrop-Key": main.sender_key("pc")}).status_code == 200
+    assert client.post("/drop-pc/send/web" + suffix, content=b"web").status_code == 200
+    assert len(list(main.FILES_DIR.glob("*.part"))) == 2
+    client.cookies.clear()
+    assert client.post("/drop/send/web" + suffix, content=b"web").status_code == 401

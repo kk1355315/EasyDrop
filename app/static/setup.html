@@ -39,7 +39,7 @@ small{color:#7a8396}
   <div class="step" data-step="a1"><div class="num">1</div><div>
     <h3>安装 EasyDrop 应用</h3>
     <p>下载后点开安装（需要安卓 10 及以上）。如果提示来源未知，选「仍要安装」。已装旧版的直接覆盖安装。</p>
-    <div class="actions"><a href="EasyDrop.apk" data-done="a1">下载安装包</a></div>
+    <div class="actions"><a href="EasyDrop.apk?v=6" data-done="a1">下载安装包</a></div>
   </div></div>
   <div class="step" data-step="a2"><div class="num">2</div><div>
     <h3>一键配置</h3>
@@ -60,6 +60,7 @@ small{color:#7a8396}
 </section>
 
 <section id="ipad" hidden>
+  <p>已安装旧版？只需更新第 2、3 步的「发到手机」和「发到电脑」，选择替换同名快捷指令。接收和自动化不用改。</p>
   <p class="lead">请用 Safari 打开本页。点「复制并打开」后，在快捷指令弹出的输入框里粘贴即可。</p>
   <div class="step" data-step="i1"><div class="num">1</div><div>
     <h3>接收文件</h3>
@@ -170,7 +171,7 @@ for (const b of document.querySelectorAll('[data-shortcut]')) b.onclick = () => 
   load('config/' + id).then(async v => {
     await copy(JSON.stringify(v), ipadTip);
     ipadTip.textContent = '配置已复制。添加快捷指令时，在输入框里粘贴。';
-    location.href = id + '.shortcut';
+    location.href = id + '.shortcut?v=2';
   }, e => fail(ipadTip, e));
 };
 for (const b of document.querySelectorAll('[data-id]')) b.onclick = () =>

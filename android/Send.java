@@ -7,7 +7,6 @@ import android.os.*;
 import android.provider.OpenableColumns;
 import android.widget.Toast;
 import java.io.*;
-import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -112,19 +111,12 @@ public class Send extends Service {
     void upload(String target,List<Uri> uris,String text){
         SharedPreferences prefs=getSharedPreferences("drop",0);
         String what=uris.isEmpty()?"文字":uris.size()+" 个文件";
-        HttpURLConnection c=null;
         try{
             long total=0;String[][] metas=new String[uris.size()][];
             for(int i=0;i<uris.size();i++){metas[i]=meta(uris.get(i));long s=Long.parseLong(metas[i][1]);total=(total<0||s<0)?-1:total+s;}
-            String boundary="----EasyDrop"+System.nanoTime();
-            c=(HttpURLConnection)new URL(prefs.getString("base","")+"/send/phone/"+target).openConnection();
-            c.setInstanceFollowRedirects(false);c.setDoOutput(true);c.setRequestMethod("POST");
-            c.setConnectTimeout(15000);c.setReadTimeout(600000);c.setChunkedStreamingMode(256*1024);
-            c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary);
-            c.setRequestProperty("X-EasyDrop-Key",prefs.getString("send",""));
-            c.setRequestProperty("User-Agent","EasyDrop-Android/1");
             long done=0,shown=-1;
-            try(OutputStream out=new BufferedOutputStream(c.getOutputStream(),262144)){
+            try(ChunkUpload out=new ChunkUpload(prefs.getString("base","")+"/send/phone/"+target,prefs.getString("send",""))){
+                String boundary=out.boundary;
                 if(uris.isEmpty()){
                     out.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"text\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n").getBytes("UTF-8"));
                     out.write(text.getBytes("UTF-8"));out.write("\r\n".getBytes("UTF-8"));
@@ -146,15 +138,13 @@ public class Send extends Service {
                     out.write("\r\n".getBytes("UTF-8"));
                 }
                 out.write(("--"+boundary+"--\r\n").getBytes("UTF-8"));
+                manager.notify(10,progress("正在确认发送 · "+what,0,0));
+                out.finish(uris.size());
             }
-            int code=c.getResponseCode();
-            if(code==200)result("EasyDrop · 已"+label(target),what+"已上传，等待接收");
-            else if(code==401)result("EasyDrop · 发送失败","发送密钥无效，请在设置页重新点「一键配置」");
-            else if(code==413)result("EasyDrop · 发送失败","文件太大");
-            else result("EasyDrop · 发送失败","服务器返回 "+code);
+            result("EasyDrop · 已"+label(target),what+"已上传，等待接收");
         }catch(Exception e){
-            result("EasyDrop · 发送失败","网络错误："+e.getMessage());
-        }finally{if(c!=null)c.disconnect();}
+            result("EasyDrop · 发送失败",String.valueOf(e.getMessage()));
+        }
     }
 
     public void onDestroy(){queue.shutdown();super.onDestroy();}

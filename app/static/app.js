@@ -26,23 +26,98 @@ input.addEventListener('change', () => {
   selection.textContent = files.length ? `${files.length} 个文件，共 ${formatBytes(files.reduce((n, f) => n + f.size, 0))}` : '';
 });
 
+async function sendFiles(target, files, formData) {
+  const block = 4 * 1024 ** 2;
+  if (files.reduce((n, file) => n + file.size, 0) <= block) {
+    const response = await fetch(basePath + '/upload', {method: 'POST', body: formData});
+    if (response.status === 401) location.reload();
+    if (!response.ok) throw new Error((await response.json()).detail || '上传失败');
+    return;
+  }
+  const id = crypto.randomUUID();
+  const boundary = '----EasyDrop' + id;
+  const parts = [];
+  for (const file of files) {
+    const name = file.name.replace(/["\r\n]/g, "'");
+    parts.push('--' + boundary + '\r\nContent-Disposition: form-data; name="files"; filename="' +
+      name + '"\r\nContent-Type: ' + (file.type || 'application/octet-stream') + '\r\n\r\n', file, '\r\n');
+  }
+  parts.push('--' + boundary + '--\r\n');
+  // Some WebKit versions lose the trailing delimiter when slicing a composite Blob.
+  // Read each original File range independently, keeping only active chunks in memory.
+  let size = 0;
+  const ranges = parts.map(part => {
+    const blob = typeof part === 'string' ? new Blob([part]) : part;
+    const start = size;
+    size += blob.size;
+    return {start, end: size, blob};
+  });
+  async function readChunk(start) {
+    const end = Math.min(start + block, size);
+    const bytes = new Uint8Array(end - start);
+    for (const range of ranges) {
+      if (range.end <= start) continue;
+      if (range.start >= end) break;
+      const from = Math.max(start, range.start);
+      const piece = range.blob.slice(from - range.start, Math.min(end, range.end) - range.start);
+      bytes.set(new Uint8Array(await piece.arrayBuffer()), from - start);
+    }
+    return bytes;
+  }
+  const url = basePath + '/send/web/' + target + '/chunks/' + id + '?parallel=true&offset=';
+  const controller = new AbortController();
+  async function post(suffix, data) {
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await fetch(url + suffix, {method: 'POST', body: data, signal: controller.signal});
+      } catch (e) {
+        if (controller.signal.aborted || attempt === 3) throw e;
+      }
+      if (response && response.ok) return;
+      if (response && response.status === 401) location.reload();
+      if (response && (attempt === 3 || (response.status < 500 && ![408, 429].includes(response.status)))) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.detail || '上传失败 ' + response.status);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+    }
+  }
+  let next = 0, sent = 0;
+  async function worker() {
+    while (next < size && !controller.signal.aborted) {
+      const start = next;
+      next += block;
+      const chunk = await readChunk(start);
+      await post(start, chunk);
+      sent += chunk.length;
+      button.textContent = '上传中 ' + Math.floor(100 * sent / size) + '%';
+    }
+  }
+  try {
+    await Promise.all(Array.from({length: 4}, worker));
+    button.textContent = '确认接收中…';
+    await post(size + '&count=' + files.length, null);
+  } finally {
+    controller.abort();
+  }
+}
+
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const target = form.elements.target.value;
   const body = new FormData(form);
+  const files = [...input.files];
   for (const control of form.elements) control.disabled = true;
   button.textContent = '上传中…';
   status.textContent = '';
   try {
-    const response = await fetch(`${basePath}/upload`, {method: 'POST', body});
-    if (response.status === 401) { location.reload(); return; }
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || '上传失败');
+    await sendFiles(target, files, body);
     status.textContent = target === 'phone'
-      ? `✓ 已上传 ${data.files.length} 个文件，请在手机上打开 EasyDrop 下载`
+      ? `✓ 已上传 ${files.length} 个文件，请在手机上打开 EasyDrop 下载`
       : target === 'pc'
-      ? `✓ 已上传 ${data.files.length} 个文件，电脑在线后会自动保存`
-      : `✓ 已上传 ${data.files.length} 个文件，等待 iPad 接收`;
+      ? `✓ 已上传 ${files.length} 个文件，电脑在线后会自动保存`
+      : `✓ 已上传 ${files.length} 个文件，等待 iPad 接收`;
     status.className = 'status success';
     form.reset();
     form.elements.target.value = target;
